@@ -3660,6 +3660,24 @@ static bool HasMaterialStashDlc()
     return g_matStashDlc == 1;
 }
 
+// Stash tab layout (user's layout, 2026-10-28), as 0-based pages in the order they are filled:
+//   weapons + armour 1 -> 4 -> 7, accessories 2 -> 5 -> 7, relics 3 -> 6 -> 7,
+//   anything else (materials the Material Stash turned away, ...) 7 only.
+// Used by bag -> stash and by the "sort stash by tabs" job, so both agree on where things go.
+static int32_t StashLayoutChain(const SlotItemInfo& item, int32_t chain[3])
+{
+    bool relic = item.itemType == kItemTypeGear && item.level <= 0;
+    int32_t home = 6;
+    if (relic) home = 2;
+    else if (item.itemType == kItemTypeGear && (item.category == 4 || item.category == 5)) home = 0;
+    else if (item.itemType == kItemTypeGear && item.category == 6) home = 1;
+    chain[0] = home;
+    if (home == 6) return 1;
+    chain[1] = home + 3;
+    chain[2] = 6;
+    return 3;
+}
+
 // One drag. Returns true when something was moved.
 static bool BagMoveStep()
 {
@@ -3709,18 +3727,12 @@ static bool BagMoveStep()
             if (unlocked[s] && !stash[s]) return s;
         return -1;
     };
-    auto freeSlotFor = [&](const SlotItemInfo& item, bool isRelic) -> int32_t
+    auto freeSlotFor = [&](const SlotItemInfo& item, bool) -> int32_t
     {
-        int32_t home = 6;                                        // tab 7: everything else
-        if (isRelic)                     home = 2;               // tab 3
-        else if (item.itemType == kItemTypeGear && (item.category == 4 || item.category == 5))
-                                         home = 0;               // tab 1: weapon / armour
-        else if (item.itemType == kItemTypeGear && item.category == 6)
-                                         home = 1;               // tab 2: accessory
-        int32_t s = freeOnPage(home);
-        if (s >= 0) return s;
-        if (home != 6 && (s = freeOnPage(home + 3)) >= 0) return s;   // its own overflow: 4, 5 or 6
-        if (home != 6 && (s = freeOnPage(6)) >= 0) return s;          // then the shared tab 7
+        int32_t chain[3];
+        int32_t n = StashLayoutChain(item, chain), s = -1;
+        for (int32_t k = 0; k < n; ++k)                          // its tab, its overflow, tab 7
+            if ((s = freeOnPage(chain[k])) >= 0) return s;
         // Every tab meant for it is full. Better any free slot than an item stuck in the bag:
         // on 2026-11-24 tabs 1, 4 and 7 were full, the stash was only 176/343, and 30 lv90
         // weapons/armour sat in the bag while boxes stopped opening.
@@ -4952,6 +4964,21 @@ static ULONGLONG g_corrodeNextAt = 0;
 static struct { bool active; uint64_t uid; ULONGLONG deadline; int64_t pollBefore; bool havePoll; } g_corrodeWait = {};
 static uint64_t  g_corrodeSkip[32] = {};           // items the cube refused, not tried again
 static int32_t   g_corrodeSkipCount = 0;
+// The trainer's "Auto corrode" checkbox (command 72). Off unless the player ticks it: corrosion
+// deletes gear for good. The "Corrode now" button (command 71) works either way.
+static volatile bool g_autoCorrode = false;
+static volatile LONG g_corrodeNowReq = 0;          // 1 = corrode every gear below lv90 now, 2 = stop
+static bool      g_corrodeManual = false;          // the running batch came from the button
+static int32_t   g_corrodeCountByGrade[16] = {};   // answer to a count request (g_corrodeNowReq 3)
+static volatile int32_t g_corrodeCountTotal = -1;
+static volatile LONG g_corrodeCountDone = 0;
+static volatile LONG g_layoutRunning = 0;          // the "sort stash by tabs" job owns the bag/stash
+
+// Gear the corrosion may take: level 1-89. Never relics (level 0) and never lv90+.
+static bool CorrodibleGear(const SlotItemInfo& x)
+{
+    return x.itemType == kItemTypeGear && x.level > 0 && x.level < kKeepGearLevel;
+}
 
 // The bag's real size, or -1. EAccountStatus.MaxInventorySlot holds only the slots added on
 // top of a base of 20: on 2026-11-20 it read 84 while the bag in game had 104 slots (counted
@@ -4988,7 +5015,7 @@ static const int32_t kBagFullMargin = 10;
 // Called after every bag run the box opener started. movedNothing: the run put nothing away.
 static void AutoCorrodeStart(ULONGLONG now, bool movedNothing)
 {
-    if (g_corrodeOff || g_corrodeLeft > 0 || g_corrodeWait.active) return;
+    if (!g_autoCorrode || g_corrodeOff || g_corrodeLeft > 0 || g_corrodeWait.active) return;
     int32_t cap = BagCapacity(), used = BagUsedSlots();
     bool capKnown = cap >= 20 && cap <= kMaxInventorySlots && used >= 0;
     // Still (nearly) full after the run - whether because only gear below lv90 is left, or
@@ -5002,6 +5029,7 @@ static void AutoCorrodeStart(ULONGLONG now, bool movedNothing)
         return;
     }
     g_corrodeLeft = kCorrodeBatch;
+    g_corrodeManual = false;
     g_corrodeNextAt = now;
     g_corrodeNote[0] = '\0';
 }
@@ -5009,6 +5037,7 @@ static void AutoCorrodeStart(ULONGLONG now, bool movedNothing)
 static void AutoCorrodeStop(const char* why)
 {
     g_corrodeLeft = 0;
+    g_corrodeManual = false;
     if (why) strcpy_s(g_corrodeNote, why);
     // Let the box opener try again straight away now that there may be room.
     g_boxPauseUntil = 0;
@@ -5018,6 +5047,49 @@ static void AutoCorrodeStop(const char* why)
 
 static bool AutoCorrodeTick(ULONGLONG now)
 {
+    // The "Corrode now" button (command 71).
+    LONG req = InterlockedExchange(&g_corrodeNowReq, 0);
+    if (req == 3)
+    {
+        // Count what a run would take, by grade (read on this thread; the button asks first).
+        memset(g_corrodeCountByGrade, 0, sizeof(g_corrodeCountByGrade));
+        int32_t n = 0;
+        void* rz = nullptr;
+        void* uidMethod = nullptr;
+        if (ResolveSlotApi(&rz, &uidMethod))
+        {
+            for (int32_t i = 0; i < kMaxInventorySlots; ++i)
+            {
+                bool failed = false;
+                uint64_t uid = SlotUid(rz, uidMethod, kSlotInventory, i, &failed);
+                if (failed) break;
+                SlotItemInfo x;
+                if (!uid || !ReadSlotItem(uid, &x) || !CorrodibleGear(x)) continue;
+                ++n;
+                ++g_corrodeCountByGrade[x.grade >= 0 && x.grade < 16 ? x.grade : 15];
+            }
+            g_corrodeCountTotal = n;
+        }
+        else g_corrodeCountTotal = -1;
+        InterlockedExchange(&g_corrodeCountDone, 1);
+    }
+    else if (req == 2 &&(g_corrodeLeft > 0 || g_corrodeWait.active))
+    {
+        // An item already sent to the server cannot be called back: let that one finish.
+        if (g_corrodeWait.active) g_corrodeLeft = 1;
+        else AutoCorrodeStop("stopped by the player");
+        if (g_corrodeWait.active) strcpy_s(g_corrodeNote, "stopping after the item in the cube");
+    }
+    else if (req == 1 && g_corrodeLeft <= 0 && !g_corrodeWait.active && !g_layoutRunning)
+    {
+        g_corrodeOff = false;           // a fresh start by the player; the cube checks still apply
+        g_corrodeLeft = kMaxInventorySlots;
+        g_corrodeManual = true;
+        g_corrodeNextAt = now;
+        g_corrodeNote[0] = '\0';
+    }
+    if (g_layoutRunning && !g_corrodeWait.active) return false;   // the stash sort owns the bag
+
     if (g_corrWait.active) return g_corrodeLeft > 0;   // a hand test (command 70) owns the cube
     if (g_corrodeWait.active)
     {
@@ -5223,7 +5295,8 @@ static void BagMoveTick()
         g_bagUsedCache = BagUsedSlots();
         g_bagCapCache = BagCapacity();
     }
-    if (AutoCorrodeTick(now)) return;          // one corrosion at a time, nothing else meanwhile
+    // AutoCorrodeTick runs from the frame hook (the button works with auto bag off); while it
+    // or the stash sort is busy, the frame hook does not call this at all.
     if (now < g_bagNextCheck) return;
 
     // One move every 6 frames while working, otherwise look again in a second.
@@ -5261,6 +5334,272 @@ static void BagMoveTick()
         InterlockedExchange(&g_bagRunning, 1);   // bag is full: empty it
         g_bagFrame = 0;
     }
+}
+
+// ---------------------------------------------------------------------------------
+// "Sort stash by tabs" (command 73). Puts what is already in the stash where bag -> stash
+// would have put it (StashLayoutChain), then presses the game's own sort on every tab.
+//   1. Materials in the ordinary stash go to the Material Stash (DLC) when it takes them. The
+//      move into that tab is only proven from the bag, so each one goes stash -> a free bag
+//      slot -> Material Stash, and every step is checked: the source must empty, the Material
+//      Stash count must rise, and a count that rises while the item stays (a duplicate) stops
+//      the whole job. A material the tab turns away is put back in its stash slot.
+//   2. Every other item that is not on one of its tabs moves to the first tab of its chain
+//      with room; an item on its overflow tab moves up when its main tab has room. Only onto
+//      empty slots, one move every 6 frames, each one checked (a swap stops the job).
+//   3. The game's sort, tab by tab (SortStashTabs).
+// Gear below lv90 already in the stash is sorted like any other gear: nothing is corroded here.
+// ---------------------------------------------------------------------------------
+static volatile LONG g_layoutReq = 0;
+static volatile LONG g_layoutDone = 0;
+static char      g_layoutReport[768] = {};
+static int32_t   g_layoutPhase = 0, g_layoutCursor = 0, g_layoutPass = 0, g_layoutFrame = 0;
+static int32_t   g_layMat = 0, g_layMatRefused = 0, g_layMoved = 0, g_layRefused = 0, g_layPassMoved = 0;
+static int32_t   g_layMatBefore = -1;
+static ULONGLONG g_layoutDeadline = 0;
+static char      g_layoutNote[192] = {};
+
+static void StashLayoutFinish(const char* stop, int32_t total, const uint64_t* stash, const bool* unlocked)
+{
+    SortStashTabs();
+    // What is still on a tab not meant for it (its tabs were full).
+    int32_t wrong = 0;
+    for (int32_t s = 0; stash && s < total; ++s)
+    {
+        if (!stash[s] || !unlocked[s]) continue;
+        SlotItemInfo it;
+        if (!ReadSlotItem(stash[s], &it)) continue;
+        int32_t chain[3], n = StashLayoutChain(it, chain);
+        bool ok = false;
+        for (int32_t k = 0; k < n; ++k) if (chain[k] == s / kStashPageSize) ok = true;
+        if (!ok) ++wrong;
+    }
+    int32_t matAfter = MatStashCount();
+    size_t pos = 0;
+    pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos,
+        "%s: moved %d item(s) between tabs, %d material(s) to the Material Stash",
+        stop ? "STOPPED" : "OK: Stash sorted", g_layMoved, g_layMat);
+    if (g_layMatBefore >= 0 && matAfter >= 0)
+        pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, " (its count %d -> %d)", g_layMatBefore, matAfter);
+    if (g_layMatRefused) pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, ", %d turned away by it (kept in the stash)", g_layMatRefused);
+    if (g_layRefused) pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, ", %d move(s) refused by the game", g_layRefused);
+    if (wrong) pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, " | %d item(s) still on another tab (their tabs are full)", wrong);
+    if (stop) pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, " | why: %s", stop);
+    if (g_layoutNote[0]) pos = ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, " | note: %s", g_layoutNote);
+    ScanAppend(g_layoutReport, sizeof(g_layoutReport), pos, "\r\n");
+    g_layoutPhase = 0;
+    InterlockedExchange(&g_layoutRunning, 0);
+    InterlockedExchange(&g_layoutDone, 1);
+}
+
+// Main thread. True while the job runs (the bag run and corrosion wait for it).
+static bool StashLayoutTick(ULONGLONG now)
+{
+    if (!g_layoutRunning)
+    {
+        if (InterlockedExchange(&g_layoutReq, 0) != 1) return false;
+        g_layoutPhase = 1;
+        g_layoutCursor = g_layoutPass = g_layoutFrame = 0;
+        g_layMat = g_layMatRefused = g_layMoved = g_layRefused = g_layPassMoved = 0;
+        g_layoutNote[0] = '\0';
+        g_layMatBefore = MatStashCount();
+        g_layoutDeadline = now + 160000;
+        InterlockedExchange(&g_layoutRunning, 1);
+        return true;
+    }
+
+    static uint64_t stash[kMaxStashSlots];
+    static bool unlocked[kMaxStashSlots];
+    int32_t total = 0, used = 0, unl = 0;
+    if (now > g_layoutDeadline)
+    {
+        StashLayoutFinish("took longer than 160 s - press it again to carry on", 0, nullptr, nullptr);
+        return false;
+    }
+    if ((++g_layoutFrame % 6) != 0) return true;
+
+    void* rz = nullptr;
+    void* uidMethod = nullptr;
+    if (!ResolveSlotApi(&rz, &uidMethod) || !ResolveMoveApi())
+    {
+        StashLayoutFinish("slot / move API not resolved (enter the game first)", 0, nullptr, nullptr);
+        return false;
+    }
+    if (!StashSlotStats(&used, &unl, &total, unlocked)) return true;   // still loading: try again
+    if (total > kMaxStashSlots) total = kMaxStashSlots;
+    for (int32_t i = 0; i < total; ++i)
+    {
+        bool failed = false;
+        stash[i] = unlocked[i] ? SlotUid(rz, uidMethod, kSlotStash, i, &failed) : 0;
+        if (failed) return true;                                       // a slot not readable yet
+    }
+    auto freeOnPage = [&](int32_t page) -> int32_t
+    {
+        for (int32_t s = page * kStashPageSize; s < (page + 1) * kStashPageSize && s < total; ++s)
+            if (unlocked[s] && !stash[s]) return s;
+        return -1;
+    };
+
+    // 1. Materials -> Material Stash, through a free bag slot.
+    if (g_layoutPhase == 1)
+    {
+        if (!HasMaterialStashDlc()) { g_layoutPhase = 2; g_layoutCursor = 0; return true; }
+        int32_t s = -1;
+        SlotItemInfo it = {};
+        for (int32_t i = g_layoutCursor; i < total; ++i)
+        {
+            if (!stash[i]) continue;
+            SlotItemInfo x;
+            if (!ReadSlotItem(stash[i], &x) || x.itemType != kItemTypeMaterial || MatStashRefused(x.key)) continue;
+            s = i;
+            it = x;
+            break;
+        }
+        if (s < 0) { g_layoutPhase = 2; g_layoutCursor = 0; return true; }
+        g_layoutCursor = s + 1;
+
+        // A free slot inside the bag's real size (the slot API answers past it).
+        int32_t cap = BagCapacity(), b = -1;
+        if (cap < 20 || cap > kMaxInventorySlots)
+        {
+            strcpy_s(g_layoutNote, "bag size unknown - materials in the stash were left where they are");
+            g_layoutPhase = 2; g_layoutCursor = 0;
+            return true;
+        }
+        for (int32_t i = 0; i < cap; ++i)
+        {
+            bool failed = false;
+            uint64_t u = SlotUid(rz, uidMethod, kSlotInventory, i, &failed);
+            if (failed) break;
+            if (!u) { b = i; break; }
+        }
+        if (b < 0)
+        {
+            strcpy_s(g_layoutNote, "no free bag slot - materials in the stash were not moved to the Material Stash");
+            g_layoutPhase = 2; g_layoutCursor = 0;
+            return true;
+        }
+
+        uint64_t uid = stash[s];
+        MoveSlot(kSlotStash, s, kSlotInventory, b, 0);
+        bool f1 = false, f2 = false;
+        uint64_t src = SlotUid(rz, uidMethod, kSlotStash, s, &f1);
+        uint64_t inBag = SlotUid(rz, uidMethod, kSlotInventory, b, &f2);
+        if (f1 || f2) { StashLayoutFinish("a slot could not be read right after a move", total, stash, unlocked); return false; }
+        if (src == uid) { ++g_layRefused; return true; }               // the game kept it there
+        if (src != 0)
+        {
+            char why[160];
+            sprintf_s(why, "stash slot %d swapped with bag slot %d instead of moving", s, b);
+            StashLayoutFinish(why, total, stash, unlocked);
+            return false;
+        }
+        if (inBag != uid)
+        {
+            b = -1;   // left the stash but not into the slot aimed at: find it in the bag
+            for (int32_t i = 0; i < cap; ++i)
+            {
+                bool failed = false;
+                if (SlotUid(rz, uidMethod, kSlotInventory, i, &failed) == uid && !failed) { b = i; break; }
+            }
+            if (b < 0)
+            {
+                char why[160];
+                sprintf_s(why, "key %d left stash slot %d but is not in the bag", it.key, s);
+                StashLayoutFinish(why, total, stash, unlocked);
+                return false;
+            }
+        }
+
+        int32_t before = MatStashCount();
+        MoveSlot(kSlotInventory, b, kSlotMaterialStash, it.key, 0);    // index = item key
+        bool f = false;
+        uint64_t left = SlotUid(rz, uidMethod, kSlotInventory, b, &f);
+        int32_t after = MatStashCount();
+        if (!f && left == 0)
+        {
+            if (before >= 0 && after >= 0 && after <= before)
+            {
+                char why[160];
+                sprintf_s(why, "key %d left the bag but the Material Stash count did not rise (%d -> %d) - check the green tab",
+                          it.key, before, after);
+                StashLayoutFinish(why, total, stash, unlocked);
+                return false;
+            }
+            ++g_layMat;
+            CountMatStash(it.materialType, true);
+            return true;
+        }
+        if (f || left != uid)
+        {
+            StashLayoutFinish("the bag slot changed to another item on a Material Stash move", total, stash, unlocked);
+            return false;
+        }
+        if (before >= 0 && after > before)
+        {
+            char why[160];
+            sprintf_s(why, "Material Stash count rose (%d -> %d) but key %d stayed in the bag - possible duplicate",
+                      before, after, it.key);
+            StashLayoutFinish(why, total, stash, unlocked);
+            return false;
+        }
+        // Turned away: remember the kind and put it back where it was.
+        RememberMatStashRefusal(it.key, it.materialType);
+        CountMatStash(it.materialType, false);
+        ++g_layMatRefused;
+        MoveSlot(kSlotInventory, b, kSlotStash, s, 0);
+        bool g1 = false, g2 = false;
+        if (SlotUid(rz, uidMethod, kSlotStash, s, &g1) != uid || g1 ||
+            SlotUid(rz, uidMethod, kSlotInventory, b, &g2) != 0 || g2)
+            sprintf_s(g_layoutNote, "key %d was turned away by the Material Stash and is in bag slot %d", it.key, b);
+        return true;
+    }
+
+    // 2. Tabs: one move per step.
+    if (g_layoutPhase == 2)
+    {
+        for (int32_t s = g_layoutCursor; s < total; ++s)
+        {
+            if (!stash[s] || !unlocked[s]) continue;
+            SlotItemInfo it;
+            if (!ReadSlotItem(stash[s], &it)) continue;
+            int32_t chain[3], n = StashLayoutChain(it, chain), page = s / kStashPageSize, rank = -1;
+            for (int32_t k = 0; k < n; ++k) if (chain[k] == page) { rank = k; break; }
+            if (rank == 0) continue;                                     // already on its main tab
+            int32_t d = -1;
+            for (int32_t k = 0; k < (rank < 0 ? n : rank) && d < 0; ++k) d = freeOnPage(chain[k]);
+            if (d < 0) continue;                                         // nowhere better to go
+
+            uint64_t uid = stash[s];
+            g_layoutCursor = s + 1;
+            MoveSlot(kSlotStash, s, kSlotStash, d, 0);
+            bool f1 = false;
+            uint64_t src = SlotUid(rz, uidMethod, kSlotStash, s, &f1);
+            if (f1) { StashLayoutFinish("a slot could not be read right after a move", total, stash, unlocked); return false; }
+            if (src == uid) { ++g_layRefused; return true; }
+            if (src != 0)
+            {
+                char why[160];
+                sprintf_s(why, "stash slot %d swapped with slot %d instead of moving", s, d);
+                StashLayoutFinish(why, total, stash, unlocked);
+                return false;
+            }
+            ++g_layMoved;
+            ++g_layPassMoved;
+            return true;
+        }
+        // End of a pass. Moving one kind out can make room for another, so go round again
+        // while anything moved (at most 3 passes).
+        if (g_layPassMoved > 0 && ++g_layoutPass < 3)
+        {
+            g_layoutCursor = 0;
+            g_layPassMoved = 0;
+            return true;
+        }
+        StashLayoutFinish(nullptr, total, stash, unlocked);
+        return false;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------------
@@ -5844,7 +6183,14 @@ static void HookedSimUpdate(void* self, const void* method)
     if (g_oneHitKill && !g_shuttingDown && !paused) StuckMonsterTick();
     if (!g_shuttingDown && !paused) ChestLogTick();
     if (g_autoOpenBoxes && !g_shuttingDown && !paused) BoxJobTick();
-    if (g_autoBagMove && !g_shuttingDown && !paused) BagMoveTick();
+    {
+        // One corrosion at a time and one stash sort at a time; the bag run waits for both.
+        bool live = !g_shuttingDown && !paused;
+        ULONGLONG now = GetTickCount64();
+        bool corroding = live && AutoCorrodeTick(now);
+        bool sorting = live && !corroding && StashLayoutTick(now);
+        if (g_autoBagMove && live && !corroding && !sorting) BagMoveTick();
+    }
     if (!g_shuttingDown && !paused) TestJobTick();
     g_origSimUpdate(self, method);
 
@@ -6833,7 +7179,9 @@ static void RunSelfCheck()
     // Read on the main thread by BagMoveTick every 5 s (this runs on the worker thread).
     pos = ScanAppend(text, cap, pos, "bag: auto %s, %d/%d slots used, moved %ld (%ld to Material Stash) | sorted stash %ld, bag %ld",
         g_autoBagMove ? "ON" : "off", g_bagUsedCache, g_bagCapCache, g_bagMoved, g_bagToMatStash, g_stashSorts, g_bagSorts);
-    pos = ScanAppend(text, cap, pos, " | corroded %ld (contamination %+lld)", g_corroded, g_corrodePollGain);
+    pos = ScanAppend(text, cap, pos, " | auto corrode %s, corroded %ld (contamination %+lld)%s",
+        g_autoCorrode ? "ON" : "off", g_corroded, g_corrodePollGain,
+        (g_corrodeLeft > 0 || g_corrodeWait.active) ? " - corroding now" : "");
     if (g_corrodeFailed) pos = ScanAppend(text, cap, pos, ", refused %ld", g_corrodeFailed);
     if (g_corrodeOff) pos = ScanAppend(text, cap, pos, " - auto corrode OFF");
     if (g_corrodeNote[0]) pos = ScanAppend(text, cap, pos, " (%s)", g_corrodeNote);
@@ -7834,6 +8182,107 @@ static DWORD WINAPI WorkerThread(LPVOID)
                 g_heroScan->length = 0;
                 memset(g_heroScan->text, 0, sizeof(g_heroScan->text));
                 RunMetadataDump();
+            }
+            else if (g_heroScan->command == 71 || g_heroScan->command == 72 || g_heroScan->command == 73)
+            {
+                // 71 corrode now: value 0 = status + count, 1 = start, 2 = stop.
+                // 72 auto corrode: value 0 = off, 1 = on.
+                // 73 sort stash by tabs: value 1 = start, 0 = status / the last report.
+                int cmd = g_heroScan->command;
+                float value = g_heroScan->value;
+                char* text = g_heroScan->text;
+                const size_t cap = sizeof(g_heroScan->text);
+                g_heroScan->done = 0;
+                g_heroScan->length = 0;
+                memset(text, 0, cap);
+                size_t pos = 0;
+                int32_t done = 1;
+                bool corroding = g_corrodeLeft > 0 || g_corrodeWait.active;
+                if (!InstallSimUpdateHook())
+                {
+                    pos = ScanAppend(text, cap, 0, "ERROR: could not install the per-frame hook on this build.\r\n");
+                    done = -1;
+                }
+                else if (cmd == 72)
+                {
+                    g_autoCorrode = value >= 0.5f;
+                    if (g_autoCorrode) { g_corrodeOff = false; g_corrodeNote[0] = '\0'; }
+                    pos = ScanAppend(text, cap, 0, "OK: Auto corrode %s (gear lv1-89 in the bag, when boxes stop opening "
+                                     "and the bag is still full after bag -> stash; 10 at a time)\r\n",
+                                     g_autoCorrode ? "ON" : "OFF");
+                }
+                else if (cmd == 71 && value >= 1.5f)
+                {
+                    InterlockedExchange(&g_corrodeNowReq, 2);
+                    pos = ScanAppend(text, cap, 0, "OK: corrode now - stopping%s\r\n",
+                                     g_corrodeWait.active ? " after the item already in the cube" : "");
+                }
+                else if (cmd == 71)
+                {
+                    InterlockedExchange(&g_corrodeCountDone, 0);
+                    InterlockedExchange(&g_corrodeNowReq, 3);
+                    for (int waited = 0; !g_corrodeCountDone && waited < 5000; waited += 50) Sleep(50);
+                    corroding = g_corrodeLeft > 0 || g_corrodeWait.active;
+                    int32_t n = g_corrodeCountDone ? g_corrodeCountTotal : -1;
+                    // First line is for the trainer to parse.
+                    pos = ScanAppend(text, cap, 0, "CORRODE running=%d gear=%d corroded=%ld gain=%lld manual=%d\r\n",
+                                     corroding ? 1 : 0, n, g_corroded, static_cast<long long>(g_corrodePollGain),
+                                     g_corrodeManual ? 1 : 0);
+                    if (n > 0)
+                    {
+                        pos = ScanAppend(text, cap, pos, "gear lv1-89 in the bag: %d (", n);
+                        bool first = true;
+                        for (int32_t g = 15; g >= 0; --g)
+                        {
+                            if (!g_corrodeCountByGrade[g]) continue;
+                            pos = ScanAppend(text, cap, pos, "%s%d %s", first ? "" : ", ", g_corrodeCountByGrade[g], GradeTypeName(g));
+                            first = false;
+                        }
+                        pos = ScanAppend(text, cap, pos, ")\r\n");
+                    }
+                    if (g_corrodeNote[0]) pos = ScanAppend(text, cap, pos, "note: %s\r\n", g_corrodeNote);
+                    if (value >= 0.5f)
+                    {
+                        if (corroding)
+                            pos = ScanAppend(text, cap, pos, "ERROR: already corroding\r\n");
+                        else if (g_layoutRunning)
+                            pos = ScanAppend(text, cap, pos, "ERROR: the stash sort is running - try again when it ends\r\n");
+                        else if (n <= 0)
+                            pos = ScanAppend(text, cap, pos, "OK: nothing to corrode\r\n");
+                        else
+                        {
+                            InterlockedExchange(&g_corrodeNowReq, 1);
+                            pos = ScanAppend(text, cap, pos, "OK: corroding %d item(s), lowest grade first\r\n", n);
+                        }
+                    }
+                }
+                else if (value >= 0.5f)   // 73, start
+                {
+                    if (g_layoutRunning || g_layoutReq)
+                        pos = ScanAppend(text, cap, 0, "ERROR: the stash sort is already running\r\n");
+                    else if (corroding)
+                        pos = ScanAppend(text, cap, 0, "ERROR: corrosion is running - sort the stash when it ends\r\n");
+                    else if (g_bagRunning)
+                        pos = ScanAppend(text, cap, 0, "ERROR: bag -> stash is running - try again in a moment\r\n");
+                    else
+                    {
+                        InterlockedExchange(&g_layoutDone, 0);
+                        InterlockedExchange(&g_layoutReq, 1);
+                        pos = ScanAppend(text, cap, 0, "LAYOUT started\r\n");
+                    }
+                }
+                else   // 73, status: "LAYOUT running ..." while it runs, then the report
+                {
+                    if (g_layoutRunning || g_layoutReq)
+                        pos = ScanAppend(text, cap, 0, "LAYOUT running: %d moved between tabs, %d to the Material Stash so far\r\n",
+                                         g_layMoved, g_layMat);
+                    else if (g_layoutDone)
+                        pos = ScanAppend(text, cap, 0, "%s", g_layoutReport);
+                    else
+                        pos = ScanAppend(text, cap, 0, "LAYOUT idle\r\n");
+                }
+                g_heroScan->length = static_cast<int32_t>(pos);
+                g_heroScan->done = done;
             }
             else if (g_heroScan->command == 70)
             {

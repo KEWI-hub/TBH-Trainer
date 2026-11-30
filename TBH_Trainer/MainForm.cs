@@ -49,6 +49,12 @@ internal sealed class MainForm : Form
     private CheckBox _chkAutoOpenBoxes = null!;
     private CheckBox _chkBagToStash = null!;
     private Button _btnBagToStashNow = null!;
+    private CheckBox _chkAutoCorrode = null!;
+    private Button _btnCorrodeNow = null!;
+    private Button _btnSortStash = null!;
+    // Polls the hook while "Corrode now" / "Sort stash" run (UI thread, so the channel is never shared).
+    private System.Windows.Forms.Timer? _corrodeWatch;
+    private System.Windows.Forms.Timer? _layoutWatch;
     // The Chest upgrades button is gone: writing the drop-chance upgrade up to +1,000,000%
     // measured the same as leaving it alone. `do chestupgrades` and `do chestread` still work
     // through the debug channel if it is ever worth re-testing.
@@ -491,7 +497,7 @@ internal sealed class MainForm : Form
 
         // === 4. Boxes & Stash (TBHHook + il2cpp) ===
         // "&&" because a lone & in a GroupBox caption is read as a keyboard mnemonic and eaten.
-        _grpBoxes = MakeGroup(page, "4. Boxes && Stash", ref y, 95);
+        _grpBoxes = MakeGroup(page, "4. Boxes && Stash", ref y, 125);
         var grp6 = _grpBoxes;
 
         // Opens stage boxes one at a time: box found -> wait 2s -> open -> 2s -> next.
@@ -521,6 +527,45 @@ internal sealed class MainForm : Form
         _btnBagToStashNow = MakeBtn("Empty bag now", 15, 56, 150);
         _btnBagToStashNow.Enabled = false;
         _btnBagToStashNow.Click += (_, _) => OnBagToStashNow();
+        // Corrodes gear below lv90 in the bag now, without waiting for it to fill (asks first).
+        _btnCorrodeNow = MakeBtn("Corrode < lv90 now", 175, 56, 150);
+        _btnCorrodeNow.Enabled = false;
+        _btnCorrodeNow.Click += (_, _) => OnCorrodeNow();
+        _tips.SetToolTip(_btnCorrodeNow,
+            "Corrodes every gear item of level 1-89 in the bag through the cube, lowest grade first,"
+            + "\r\nfor contamination points. Deletes them for good. Relics and lv90+ are never touched."
+            + "\r\nShows the count and asks before it starts; press again while it runs to stop.");
+
+        // Moves what is already in the stash onto the tabs bag -> stash uses, then sorts each tab.
+        _btnSortStash = MakeBtn("Sort stash by tabs", 335, 56, 150);
+        _btnSortStash.Enabled = false;
+        _btnSortStash.Click += (_, _) => OnSortStash();
+        _tips.SetToolTip(_btnSortStash,
+            "Tabs: weapons + armour 1 -> 4 -> 7, accessories 2 -> 5 -> 7, relics 3 -> 6 -> 7, everything else 7."
+            + "\r\nMaterials in the stash go to the Material Stash (DLC) first when it takes them; each move is"
+            + "\r\nchecked and the job stops on anything unexpected. Then the game's own sort runs on every tab.");
+
+        // Off by default: corrosion deletes gear for good.
+        _chkAutoCorrode = new CheckBox
+        {
+            Text = "Auto corrode gear < lv90 when the bag is full", Location = new Point(15, 92), AutoSize = true,
+            ForeColor = TextMain, Checked = false
+        };
+        _tips.SetToolTip(_chkAutoCorrode,
+            "When boxes stop opening and the bag is still full after bag -> stash,"
+            + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2 only.");
+        _chkAutoCorrode.CheckedChanged += (_, _) =>
+        {
+            if (_chkAutoCorrode.Checked && _injected &&
+                MessageBox.Show(this, "Auto corrode deletes gear below lv90 for good whenever the bag fills up.\r\n\r\nTurn it on?",
+                    "Auto corrode", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                _chkAutoCorrode.Checked = false;
+                return;
+            }
+            ApplyCombatToggle(72, _chkAutoCorrode.Checked);
+        };
+
         _btnChestLog = MakeBtn("Chest log", 325, 56, 120);
         _btnChestLog.Enabled = false;
         _btnChestLog.Visible = false;   // debug only - still built, and still reachable from the debug channel
@@ -551,7 +596,7 @@ internal sealed class MainForm : Form
         _btnMetaDump.Visible = false;   // debug only - still built, and still reachable from the debug channel
         _btnMetaDump.Click += (_, _) => OnMetadataDump();
 
-        grp6.Controls.AddRange(new Control[] { _chkAutoOpenBoxes, _chkBagToStash, _btnBagToStashNow, _btnChestLog, _btnStashList, _btnSlotProbe, _btnMatMoveTest, _btnMetaDump });
+        grp6.Controls.AddRange(new Control[] { _chkAutoOpenBoxes, _chkBagToStash, _btnBagToStashNow, _btnCorrodeNow, _btnSortStash, _chkAutoCorrode, _btnChestLog, _btnStashList, _btnSlotProbe, _btnMatMoveTest, _btnMetaDump });
 
         LayoutSpeedGroup();   // starts unticked, so the speed box starts collapsed
     }
@@ -1351,6 +1396,9 @@ internal sealed class MainForm : Form
     private void SetGameApiControlsEnabled(bool enabled)
     {
         _btnBagToStashNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
+        // The cube path is mapped for 1.3.2 only; the hook says so if pressed on another build.
+        _btnCorrodeNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
+        _btnSortStash.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
         _btnChestLog.Enabled = enabled && _buildProfile.BoxCountRva > 0;
         _btnStashList.Enabled = enabled && _buildProfile.SlotUidRva > 0;
         _btnSlotProbe.Enabled = enabled;
@@ -1407,6 +1455,7 @@ internal sealed class MainForm : Form
         if (_chkGodMode.Checked) ApplyCombatToggle(13, true);
         if (_chkAutoOpenBoxes.Checked && _buildProfile.BoxCountRva > 0) ApplyCombatToggle(16, true);
         if (_chkBagToStash.Checked && _buildProfile.SlotMoveRva > 0) ApplyCombatToggle(33, true);
+        if (_chkAutoCorrode.Checked && _buildProfile.SlotMoveRva > 0) ApplyCombatToggle(72, true);
         return true;
     }
 
@@ -1442,7 +1491,7 @@ internal sealed class MainForm : Form
         string? result = _heroScanBridge.WriteValue(command, 0, on ? 1f : 0f);
         string name = command switch
         {
-            12 => "one-hit kill", 13 => "god mode", 16 => "auto open boxes", 33 => "bag to stash", _ => $"command {command}",
+            12 => "one-hit kill", 13 => "god mode", 16 => "auto open boxes", 33 => "bag to stash", 72 => "auto corrode", _ => $"command {command}",
         };
         LogSetupResult(result, name, "ERROR: combat toggle timed out.");
         if (command != 13) return;
@@ -1486,6 +1535,132 @@ internal sealed class MainForm : Form
             Log("--- Empty bag: end ---");
             _btnBagToStashNow.Enabled = true;
         }
+    }
+
+    /// <summary>Connects the hook channel for a Boxes &amp; Stash button; false (and logged) when it cannot.</summary>
+    private bool StashBridgeReady(string feature)
+    {
+        if (!EnsureGameApiAllowed(feature)) return false;
+        if (!EnsureSpeedReady()) return false;
+        _heroScanBridge ??= new HeroScanBridge();
+        if (_heroScanBridge.TryConnect(3000)) return true;
+        Log("ERROR: hook channel missing - restart the game with the newest TBHHook.dll.");
+        return false;
+    }
+
+    /// <summary>
+    /// "Corrode &lt; lv90 now" (hook command 71): counts the gear lv1-89 in the bag, asks, then
+    /// corrodes it one item at a time. Pressed while it runs, it offers to stop.
+    /// </summary>
+    private void OnCorrodeNow()
+    {
+        if (!StashBridgeReady("Corrode now")) return;
+        string? status = _heroScanBridge!.WriteValue(71, 0, 0f, timeoutMs: 8000);
+        if (status == null || !status.StartsWith("CORRODE"))
+        {
+            Log(status?.Trim() ?? "ERROR: corrode status timed out.");
+            return;
+        }
+        var lines = status.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        int running = ReadField(lines[0], "running"), gear = ReadField(lines[0], "gear");
+        string detail = string.Join("\r\n", lines.Skip(1));
+
+        if (running == 1)
+        {
+            if (MessageBox.Show(this, "Corrosion is running.\r\n\r\nStop after the item that is in the cube now?",
+                    "Corrode now", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                Log(_heroScanBridge.WriteValue(71, 0, 2f)?.Trim() ?? "ERROR: stop timed out.");
+            return;
+        }
+        if (gear < 0) { Log("Corrode now: the bag could not be read (enter the game first)."); return; }
+        if (gear == 0) { Log("Corrode now: no gear of level 1-89 in the bag."); return; }
+
+        string grades = lines.Length > 1 ? lines[1] : $"{gear} item(s)";
+        if (MessageBox.Show(this,
+                $"Corrode {grades}?\r\n\r\n"
+                + "Corrosion deletes these items for good (server side) and gives contamination points.\r\n"
+                + "Relics and gear of level 90+ are never touched. The cube must be empty.",
+                "Corrode now", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        string? start = _heroScanBridge.WriteValue(71, 0, 1f, timeoutMs: 8000);
+        var startLines = (start ?? "").Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        string last = startLines.LastOrDefault() ?? "ERROR: corrode start timed out.";
+        Log("--- Corrode now ---");
+        Log(last.Trim());
+        if (!last.StartsWith("OK: corroding")) { Log("--- Corrode now: end ---"); return; }
+
+        int corrodedBefore = ReadField(startLines[0], "corroded");
+        long gainBefore = ReadField(startLines[0], "gain");
+        int idle = 0;
+        _corrodeWatch?.Dispose();
+        _corrodeWatch = new System.Windows.Forms.Timer { Interval = 2000 };
+        _corrodeWatch.Tick += (_, _) =>
+        {
+            string? s = _heroScanBridge?.WriteValue(71, 0, 0f, timeoutMs: 8000);
+            if (s == null || !s.StartsWith("CORRODE"))
+            {
+                if (++idle < 5) return;              // the game may be loading; give it 10 s
+                _corrodeWatch!.Stop();
+                Log("Corrode now: lost contact with the hook - check Self-check.");
+                Log("--- Corrode now: end ---");
+                return;
+            }
+            var l = s.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            if (ReadField(l[0], "running") == 1) return;
+            _corrodeWatch!.Stop();
+            int done = ReadField(l[0], "corroded") - corrodedBefore;
+            long gain = ReadField(l[0], "gain") - gainBefore;
+            Log($"Corrode now: done - {done} item(s) corroded, contamination {gain:+#;-#;0}.");
+            foreach (string x in l.Skip(1)) Log("  " + x.Trim());
+            Log("--- Corrode now: end ---");
+        };
+        _corrodeWatch.Start();
+    }
+
+    /// <summary>
+    /// "Sort stash by tabs" (hook command 73): starts the job, then polls until the report
+    /// comes back. The hook checks every move itself and stops on anything unexpected.
+    /// </summary>
+    private void OnSortStash()
+    {
+        if (_layoutWatch?.Enabled == true) { Log("Sort stash: already running."); return; }
+        if (!StashBridgeReady("Sort stash")) return;
+        string? start = _heroScanBridge!.WriteValue(73, 0, 1f, timeoutMs: 8000);
+        Log("--- Sort stash ---");
+        if (start == null || !start.StartsWith("LAYOUT started"))
+        {
+            Log(start?.Trim() ?? "ERROR: sort stash timed out.");
+            Log("--- Sort stash: end ---");
+            return;
+        }
+        Log("Sorting: materials to the Material Stash first, then tabs (weapons+armour 1/4/7, "
+            + "accessories 2/5/7, relics 3/6/7, the rest 7), then the game's sort.");
+        _btnSortStash.Enabled = false;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(200);
+        _layoutWatch?.Dispose();
+        _layoutWatch = new System.Windows.Forms.Timer { Interval = 1500 };
+        _layoutWatch.Tick += (_, _) =>
+        {
+            string? s = _heroScanBridge?.WriteValue(73, 0, 0f, timeoutMs: 8000);
+            bool running = s == null || s.StartsWith("LAYOUT running");
+            if (running && DateTime.UtcNow < deadline) return;
+            _layoutWatch!.Stop();
+            _btnSortStash.Enabled = true;
+            Log(running ? "Sort stash: no report after 200 s (is the game in a stage?) - check Self-check."
+                        : s!.Trim());
+            Log("--- Sort stash: end ---");
+        };
+        _layoutWatch.Start();
+    }
+
+    /// <summary>Reads "name=123" out of a hook status line; -1 when it is not there.</summary>
+    private static int ReadField(string line, string name)
+    {
+        foreach (string part in line.Split(' '))
+            if (part.StartsWith(name + "=") && long.TryParse(part.AsSpan(name.Length + 1), out long v))
+                return (int)Math.Clamp(v, int.MinValue, int.MaxValue);
+        return -1;
     }
 
     /// <summary>
