@@ -554,17 +554,7 @@ internal sealed class MainForm : Form
         _tips.SetToolTip(_chkAutoCorrode,
             "When boxes stop opening and the bag is still full after bag -> stash,"
             + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2 only.");
-        _chkAutoCorrode.CheckedChanged += (_, _) =>
-        {
-            if (_chkAutoCorrode.Checked && _injected &&
-                MessageBox.Show(this, "Auto corrode deletes gear below lv90 for good whenever the bag fills up.\r\n\r\nTurn it on?",
-                    "Auto corrode", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            {
-                _chkAutoCorrode.Checked = false;
-                return;
-            }
-            ApplyCombatToggle(72, _chkAutoCorrode.Checked);
-        };
+        _chkAutoCorrode.CheckedChanged += (_, _) => ApplyCombatToggle(72, _chkAutoCorrode.Checked);
 
         _btnChestLog = MakeBtn("Chest log", 325, 56, 120);
         _btnChestLog.Enabled = false;
@@ -1549,8 +1539,8 @@ internal sealed class MainForm : Form
     }
 
     /// <summary>
-    /// "Corrode &lt; lv90 now" (hook command 71): counts the gear lv1-89 in the bag, asks, then
-    /// corrodes it one item at a time. Pressed while it runs, it offers to stop.
+    /// "Corrode &lt; lv90 now" (hook command 71): counts the gear lv1-89 in the bag, logs the
+    /// count and corrodes it one item at a time (no popup). Pressed while it runs, it stops.
     /// </summary>
     private void OnCorrodeNow()
     {
@@ -1567,21 +1557,15 @@ internal sealed class MainForm : Form
 
         if (running == 1)
         {
-            if (MessageBox.Show(this, "Corrosion is running.\r\n\r\nStop after the item that is in the cube now?",
-                    "Corrode now", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                Log(_heroScanBridge.WriteValue(71, 0, 2f)?.Trim() ?? "ERROR: stop timed out.");
+            // Pressed again while it runs: stop after the item already in the cube.
+            Log(_heroScanBridge.WriteValue(71, 0, 2f)?.Trim() ?? "ERROR: stop timed out.");
             return;
         }
         if (gear < 0) { Log("Corrode now: the bag could not be read (enter the game first)."); return; }
         if (gear == 0) { Log("Corrode now: no gear of level 1-89 in the bag."); return; }
 
         string grades = lines.Length > 1 ? lines[1] : $"{gear} item(s)";
-        if (MessageBox.Show(this,
-                $"Corrode {grades}?\r\n\r\n"
-                + "Corrosion deletes these items for good (server side) and gives contamination points.\r\n"
-                + "Relics and gear of level 90+ are never touched. The cube must be empty.",
-                "Corrode now", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            return;
+        Log($"Corrode now: {grades.Trim()} (press again to stop)");
 
         string? start = _heroScanBridge.WriteValue(71, 0, 1f, timeoutMs: 8000);
         var startLines = (start ?? "").Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
