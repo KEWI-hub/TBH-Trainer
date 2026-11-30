@@ -153,9 +153,11 @@ internal sealed class MainForm : Form
     {
         InitializeComponent();
         InitializeTrayIcon();
-        Shown += async (_, _) =>
+        Shown += (_, _) =>
         {
-            await Updater.CheckAsync(this, Log, interactive: false);
+            // Auto-update disabled: this is a locally patched build, and a GitHub release would
+            // overwrite it. Re-enable (and make this handler async again) to offer newer releases.
+            // await Updater.CheckAsync(this, Log, interactive: false);
             if (_startupDllPath != null)
                 WarnIfUnsupportedBuild(_startupDiskBuild, _startupDllPath);
 
@@ -194,11 +196,12 @@ internal sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("Show trainer", null, (_, _) => RestoreFromTray());
         menu.Items.Add("Hide to tray", null, (_, _) => HideToTray());
-        menu.Items.Add("Check for updates", null, async (_, _) =>
-        {
-            RestoreFromTray();
-            await Updater.CheckAsync(this, Log, interactive: true);
-        });
+        // Auto-update disabled (see Shown above).
+        // menu.Items.Add("Check for updates", null, async (_, _) =>
+        // {
+        //     RestoreFromTray();
+        //     await Updater.CheckAsync(this, Log, interactive: true);
+        // });
         menu.Items.Add("Exit", null, (_, _) => Close());
 
         _trayIcon = new NotifyIcon
@@ -416,8 +419,8 @@ internal sealed class MainForm : Form
         _bridgeWatch.Tick += (_, _) => CheckBridgeAlive();
         _bridgeWatch.Start();
 
-        Log("Trainer ready.");
-        Log("ACTK BYPASS tab: offsets per build — see README.md if a hotfix broke features.");
+        // One line. The ACTK BYPASS tab hint lives in README.md now.
+        Log(_startupDiskBuild != null ? $"Trainer ready (game build {_startupDiskBuild.VersionLabel})." : "Trainer ready.");
 
         // Local test channel. Starts on one machine only; silent everywhere else.
         _debug = new DebugServer(HandleDebugCommand);
@@ -580,11 +583,7 @@ internal sealed class MainForm : Form
             return;
         }
         _startupDiskBuild = GameBuildProfile.DetectFromDisk(_startupDllPath);
-        if (_startupDiskBuild != null)
-        {
-            Log($"Installed game build: {_startupDiskBuild.VersionLabel}.");
-            return;
-        }
+        if (_startupDiskBuild != null) return; // "Trainer ready" names it
         // Newer than this trainer: say up front whether the detector scan will carry it.
         var scan = ActkScanner.Scan(_startupDllPath);
         Log(scan.Ok
@@ -1123,11 +1122,7 @@ internal sealed class MainForm : Form
         // Auto-select the game when exactly one TaskBarHero process is running;
         // otherwise (none, several, or attach failed) fall back to the manual picker.
         int pid = FindGamePid();
-        if (pid >= 0 && _mem.AttachToPid(pid))
-        {
-            Log($"Auto-selected TaskBarHero (PID {pid}).");
-        }
-        else
+        if (pid < 0 || !_mem.AttachToPid(pid))
         {
             if (pid < 0) Log("TaskBarHero not found automatically — pick the game process.");
             using var picker = new ProcessPickerForm();
@@ -1157,10 +1152,6 @@ internal sealed class MainForm : Form
                     Log("  ACTk bypass and Speedhack work. Hero stats, item spawn and scans stay off " +
                         "until the offsets for this build are verified.");
                 }
-                else
-                {
-                    Log($"Detected game build: {_buildProfile.VersionLabel}.");
-                }
                 foreach (var feature in DisabledFeatures(_buildProfile))
                     Log($"  Not available on {_buildProfile.VersionLabel}: {feature}.");
             }
@@ -1186,7 +1177,7 @@ internal sealed class MainForm : Form
             _btnSelfCheck.Enabled = true;
             _btnMetaDump.Enabled = true;
             SetGameApiControlsEnabled(GameApiAllowed);
-            Log($"Connected! PID {_pid} | GameAssembly.dll base: 0x{_mem.GameAssemblyBase.ToInt64():X}");
+            Log($"Connected: PID {_pid}, game build {(_buildDetected ? _buildProfile.VersionLabel : "unknown")}.");
             AutoSetupAfterConnect();
         }
         else
@@ -1236,15 +1227,30 @@ internal sealed class MainForm : Form
     private void AutoSetupAfterConnect()
     {
         if (!HeroApiAllowed) return;
-        Log("--- Auto setup: ACTk bypass + hero locks ---");
-        if (!RunBypass())
+        // Quiet while it runs: each step adds to _setupOn and only failures print in full,
+        // then one summary line. The buttons still print their whole reports.
+        _setupOn = new List<string>();
+        _setupHeroes = "";
+        try
         {
-            Log("Auto setup stopped: ACTk bypass incomplete.");
-            return;
+            if (!RunBypass())
+            {
+                Log("Auto setup stopped: ACTk bypass incomplete.");
+                return;
+            }
+            if (!EnsureSpeedReady()) return;
+            if (!AutoApplyHeroLocks()) return;
+            Log($"Auto setup done: ACTk off, hook in{_setupHeroes} | ON: {string.Join(", ", _setupOn)}.");
         }
-        if (!EnsureSpeedReady()) return;
-        AutoApplyHeroLocks();
+        finally
+        {
+            _setupOn = null;
+        }
     }
+
+    /// <summary>Non-null while Connect's auto setup runs (quiet mode): names of what got turned on.</summary>
+    private List<string>? _setupOn;
+    private string _setupHeroes = "";
 
     private void OnBypass(object? sender, EventArgs e) => RunBypass();
 
@@ -1255,15 +1261,23 @@ internal sealed class MainForm : Form
 
         var report = _patcher.PatchDetectors();
         int ok = report.Count(r => r.ok);
-        Log($"--- ACTk Bypass: {ok}/{report.Count} detectors neutralized ---");
-        foreach (var (name, success, detail) in report)
-            Log($"  [{(success ? "OK" : "SKIP")}] {name} - {detail}");
+        bool quiet = _setupOn != null && ok == report.Count;
+        if (!quiet)
+        {
+            Log($"--- ACTk Bypass: {ok}/{report.Count} detectors neutralized ---");
+            foreach (var (name, success, detail) in report)
+                Log($"  [{(success ? "OK" : "SKIP")}] {name} - {detail}");
+        }
 
         if (ok == report.Count)
         {
             _lblBypassStatus.Text = "ACTk DISABLED (verified)";
             _lblBypassStatus.ForeColor = Color.FromArgb(100, 255, 100);
-            Log("All detectors neutralized, including SpeedHackDetector.");
+            if (!quiet)
+            {
+                Log("All detectors neutralized, including SpeedHackDetector.");
+                Log("--- ACTk Bypass: end ---");
+            }
             return true;
         }
         else if (ok > 0)
@@ -1278,6 +1292,7 @@ internal sealed class MainForm : Form
             _lblBypassStatus.ForeColor = Color.FromArgb(255, 100, 100);
             Log("ERROR: no patch applied.");
         }
+        Log("--- ACTk Bypass: end ---");
         return false;
     }
 
@@ -1289,9 +1304,10 @@ internal sealed class MainForm : Form
 
         if (!_injected)
         {
-            Log($"Injecting TBHHook.dll into PID {_pid}...");
+            bool quiet = _setupOn != null;
+            if (!quiet) Log($"Injecting TBHHook.dll into PID {_pid}...");
             var (ok, msg) = Injector.Inject(_pid, DllPath);
-            Log($"  {msg}");
+            if (!quiet || !ok) Log($"  {msg}");
             if (!ok) return false;
             _injected = true;
         }
@@ -1310,10 +1326,12 @@ internal sealed class MainForm : Form
 
         _bridge.PublishBuildProfile(_buildProfile, allowGameApi: GameApiAllowed);
 
-        Log($"Bridge connected. build={_buildProfile.VersionLabel} il2cpp={_bridge.Il2CppReady}, Time={_bridge.TimeResolved}, Stash={_bridge.StashResolved}.");
+        if (_setupOn == null)
+            Log($"Bridge connected. build={_buildProfile.VersionLabel} il2cpp={_bridge.Il2CppReady}, Time={_bridge.TimeResolved}, Stash={_bridge.StashResolved}.");
         if (!_bridge.TimeResolved)
             Log("WARNING: UnityEngine.Time::set_timeScale not resolved; speed may not apply.");
-        if (GameApiAllowed && !_bridge.StashResolved)
+        // Normal right after Connect (the game is still loading); it resolves by itself.
+        if (GameApiAllowed && !_bridge.StashResolved && _setupOn == null)
             Log("Stash API not resolved yet; bag → stash starts working once the game is fully loaded.");
         return true;
     }
@@ -1369,18 +1387,17 @@ internal sealed class MainForm : Form
     /// Runs when Speedhack is enabled: scans the active heroes, then applies persistent
     /// HP (current + max) and Attack Speed locks to every hero slot.
     /// </summary>
-    private void AutoApplyHeroLocks()
+    private bool AutoApplyHeroLocks()
     {
-        if (!HeroApiAllowed) return;
+        if (!HeroApiAllowed) return false;
 
         _heroScanBridge ??= new HeroScanBridge();
         if (!_heroScanBridge.TryConnect(3000))
         {
             Log("Auto hero lock skipped: hero channel missing (restart game with the newest hook).");
-            return;
+            return false;
         }
 
-        Log("--- Auto hero lock: Max stats on every hero ---");
         OnScanHeroes(null, EventArgs.Empty);
 
         // Max stats rather than the five locks this used to write. Those left Skill Range at 0,
@@ -1388,12 +1405,27 @@ internal sealed class MainForm : Form
         // does it for them, thousands of times an hour. Measured overnight with Max stats on,
         // 90% of 393,171 kills were the heroes' own; the night before it was none of them.
         OnMaxHeroStats(true);
-        Log("Auto hero lock done. Locks re-apply every ~0.2s (also to heroes that spawn or revive later); use \"Clear Hero Locks\" to release.");
 
         if (_chkOneHitKill.Checked) ApplyCombatToggle(12, true);
         if (_chkGodMode.Checked) ApplyCombatToggle(13, true);
         if (_chkAutoOpenBoxes.Checked && _buildProfile.BoxCountRva > 0) ApplyCombatToggle(16, true);
         if (_chkBagToStash.Checked && _buildProfile.SlotMoveRva > 0) ApplyCombatToggle(33, true);
+        return true;
+    }
+
+    /// <summary>
+    /// Logs a hook answer. In Connect's quiet setup an "OK:" answer only adds <paramref name="name"/>
+    /// to the summary; anything else (an error, a timeout) still prints in full.
+    /// </summary>
+    private void LogSetupResult(string? result, string name, string timeoutText)
+    {
+        string text = result?.TrimEnd() ?? timeoutText;
+        if (_setupOn != null && text.TrimStart().StartsWith("OK:", StringComparison.Ordinal))
+        {
+            if (name.Length > 0) _setupOn.Add(name);
+            return;
+        }
+        Log(text);
     }
 
     /// <summary>
@@ -1411,13 +1443,17 @@ internal sealed class MainForm : Form
         }
 
         string? result = _heroScanBridge.WriteValue(command, 0, on ? 1f : 0f);
-        Log(result?.Trim() ?? "ERROR: combat toggle timed out.");
+        string name = command switch
+        {
+            12 => "one-hit kill", 13 => "god mode", 16 => "auto open boxes", 33 => "bag to stash", _ => $"command {command}",
+        };
+        LogSetupResult(result, name, "ERROR: combat toggle timed out.");
         if (command != 13) return;
 
         for (int hero = 0; hero < _cmbHeroIndex.Items.Count; hero++)
         {
             string? armor = _heroScanBridge.WriteValue(11, hero, on ? GodModeArmorValue : -1f);
-            Log("  " + (armor?.Trim() ?? $"ERROR: Hero {hero + 1} armor lock timed out."));
+            LogSetupResult(armor == null ? null : "  " + armor.Trim(), "",$"ERROR: Hero {hero + 1} armor lock timed out.");
         }
     }
 
@@ -1443,13 +1479,14 @@ internal sealed class MainForm : Form
         _btnBagToStashNow.Enabled = false;
         try
         {
-            Log("--- Emptying the bag into the stash (materials → Material Stash, gear 90+, relics) ---");
+            Log("--- Empty bag ---");
             string? result = _heroScanBridge.WriteValue(33, 0, 2f, timeoutMs: 70000);
             Log(result?.Trim() ?? "ERROR: bag to stash timed out.");
-            RunInventoryScan();
+            RunInventoryScan(title: null);
         }
         finally
         {
+            Log("--- Empty bag: end ---");
             _btnBagToStashNow.Enabled = true;
         }
     }
@@ -1472,6 +1509,7 @@ internal sealed class MainForm : Form
         Log("--- Chest upgrades (read only) ---");
         string? result = _heroScanBridge.WriteValue(34, 0, 0f, timeoutMs: 15000);
         Log(result?.Trim() ?? "ERROR: the hook did not answer.");
+        Log("--- Chest upgrades: end ---");
     }
 
     /// <summary>
@@ -1489,6 +1527,7 @@ internal sealed class MainForm : Form
         bool clear = (ModifierKeys & Keys.Shift) == Keys.Shift;
         string? result = _heroScanBridge.WriteValue(37, 0, clear ? 1f : 0f, timeoutMs: 15000);
         Log(result?.Trim() ?? "ERROR: the hook did not answer.");
+        Log("--- Chest log: end ---");
     }
 
     /// <summary>
@@ -1535,16 +1574,23 @@ internal sealed class MainForm : Form
 
     private void OnSelfCheck()
     {
-        Log("--- Self-check ---");
-        Log($"  trainer v{AppInfo.Version} | game build: {(_buildDetected ? _buildProfile.VersionLabel : "unknown")}" +
-            $"{(_buildProfile.FromScan ? " (detectors found by scan)" : "")}");
-        Log($"  attached: {(_mem.IsAttached ? $"PID {_pid}" : "no")} | bridge: {(_bridge.IsConnected ? "connected" : "not connected")}");
+        Log($"--- Self-check: trainer v{AppInfo.Version} | game {(_buildDetected ? _buildProfile.VersionLabel : "unknown")}" +
+            $"{(_buildProfile.FromScan ? " (detectors found by scan)" : "")} | " +
+            $"{(_mem.IsAttached ? $"PID {_pid}" : "not attached")} ---");
+        // An end marker so a pasted log shows where the block stops.
+        try { SelfCheckBody(); }
+        finally { Log("--- Self-check: end ---"); }
+    }
+
+    private void SelfCheckBody()
+    {
         if (!_bridge.IsConnected)
         {
             Log("  Press Connect first — the rest of the check needs the hook.");
             return;
         }
-        Log($"  hook heartbeat: {_bridge.Heartbeat} | il2cpp {_bridge.Il2CppReady} | Time {_bridge.TimeResolved} | Stash {_bridge.StashResolved}");
+        // No heartbeat line: the hook's report says whether frames run and which APIs resolved,
+        // and a stuck hook shows up as "did not answer" below.
 
         _heroScanBridge ??= new HeroScanBridge();
         if (!_heroScanBridge.TryConnect(3000))
@@ -1580,7 +1626,7 @@ internal sealed class MainForm : Form
         }
 
         string? result = _heroScanBridge.WriteValue(24, 0, on ? 1f : 0f);
-        Log(result?.Trim() ?? "ERROR: max stats write timed out.");
+        LogSetupResult(result, "Max stats", "ERROR: max stats write timed out.");
     }
 
     private void OnWriteHeroStat(object? sender, EventArgs e)
@@ -1647,7 +1693,7 @@ internal sealed class MainForm : Form
         _btnScanHeroes.Enabled = false;
         try
         {
-            Log("--- Hero diagnostics scan ---");
+            if (sender != null) Log("--- Hero diagnostics scan ---");
             string? report = _heroScanBridge.RunScan(10000);
             if (report == null)
             {
@@ -1659,11 +1705,30 @@ internal sealed class MainForm : Form
             _txtHeroReport.Text = report;
             _txtHeroReport.SelectionStart = 0;
             _txtHeroReport.SelectionLength = 0;
-            foreach (string raw in report.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
-                Log(raw.TrimEnd());
+            string[] lines = report.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            if (sender != null)
+            {
+                // The button: the whole report, as before.
+                foreach (string raw in lines) Log(raw.TrimEnd());
+            }
+            else
+            {
+                // Connect's auto setup: one line. The full field dump (~130 lines) made every
+                // pasted log huge; it is still in the Hero tab, and the button prints it.
+                int found = 0, empty = 0;
+                foreach (string raw in lines)
+                {
+                    if (!raw.StartsWith("HERO[", StringComparison.Ordinal)) continue;
+                    if (raw.Contains("empty slot")) ++empty; else ++found;
+                }
+                string heroes = $"{found} hero(es) on the field" + (empty > 0 ? $", {empty} not spawned yet" : "");
+                if (_setupOn != null) _setupHeroes = " | " + heroes;   // goes into the setup summary
+                else Log($"  {heroes} (full stat dump: Hero tab, or the \"Scan active heroes\" button)");
+            }
         }
         finally
         {
+            if (sender != null) Log("--- Hero diagnostics scan: end ---");
             _btnScanHeroes.Enabled = _mem.IsAttached && HeroApiAllowed;
         }
     }
@@ -1720,7 +1785,8 @@ internal sealed class MainForm : Form
     }
 
     /// <summary>1.2.6+: read-only inventory listing through the game's slot API.</summary>
-    private void RunInventoryScan()
+    /// <param name="title">Start/end marker name; null when a caller (Empty bag) already marks the block.</param>
+    private void RunInventoryScan(string? title = "Bag scan")
     {
         if (!EnsureSpeedReady()) return;
         _heroScanBridge ??= new HeroScanBridge();
@@ -1729,10 +1795,13 @@ internal sealed class MainForm : Form
             Log("ERROR: hook channel missing — restart the game with the newest TBHHook.dll.");
             return;
         }
+        if (title != null) Log($"--- {title} ---");
         string? report = _heroScanBridge.RunInventoryScan();
-        if (report == null) { Log("ERROR: inventory scan timed out."); return; }
-        foreach (string line in report.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
-            Log(line);
+        if (report == null) Log("ERROR: inventory scan timed out.");
+        else
+            foreach (string line in report.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+                Log(line);
+        if (title != null) Log($"--- {title}: end ---");
     }
 
     private void OnSpeedToggle(object? sender, EventArgs e)
