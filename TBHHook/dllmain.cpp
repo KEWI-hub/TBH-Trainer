@@ -4744,6 +4744,206 @@ static void FinishCorrosionTest(size_t pos)
     InterlockedExchange(&g_corrTestDone, 1);
 }
 
+// ---------------------------------------------------------------------------------
+// Command 74: Cube state probe - READ ONLY. Lists every static field of the Cube class with
+// its current value, so the 1.4.0 cube (rebuilt, names re-rolled) can be lined up against what
+// the player sees in game before anything is called. Nothing is invoked and nothing is
+// written: only il2cpp_field_static_get_value / il2cpp_field_get_value. Delegates are skipped,
+// ObscuredInt/Float are shown as "(obscured)". Objects of game types get their own scalar
+// fields listed one level down; lists and arrays get their count and up to six elements.
+// The class is found through a method of its whose RVA is known for the build:
+// 1.3.2 Cube.jmk 0x96D000 / 1.4.0 Cube.lkb 0xA7A700 (put a slot's item in the cube).
+// ---------------------------------------------------------------------------------
+static volatile LONG g_cubeProbeReq = 0;
+static volatile LONG g_cubeProbeDone = 0;
+
+static bool LooksLikeEnum(const char* tn)
+{
+    // TaskbarHero.Data.ERecipeType, zt.Cube.EAutoFillCategory, ... : last segment E + Upper.
+    const char* last = tn;
+    for (const char* p = tn; *p; ++p) if (*p == '.' || *p == '/' || *p == '+') last = p + 1;
+    return last[0] == 'E' && last[1] >= 'A' && last[1] <= 'Z' && !strchr(last, '[') && !strchr(last, '`');
+}
+
+// Formats a scalar from raw bytes; returns false when the type is not a plain scalar.
+static bool FormatScalar(const char* tn, const uint8_t* v, char* out, size_t cap)
+{
+    if (strcmp(tn, "System.Boolean") == 0) { sprintf_s(out, cap, "%s", v[0] ? "true" : "false"); return true; }
+    if (strcmp(tn, "System.Int32") == 0 || LooksLikeEnum(tn)) { sprintf_s(out, cap, "%d", *reinterpret_cast<const int32_t*>(v)); return true; }
+    if (strcmp(tn, "System.UInt32") == 0) { sprintf_s(out, cap, "%u", *reinterpret_cast<const uint32_t*>(v)); return true; }
+    if (strcmp(tn, "System.Single") == 0) { sprintf_s(out, cap, "%g", *reinterpret_cast<const float*>(v)); return true; }
+    if (strcmp(tn, "System.Int64") == 0) { sprintf_s(out, cap, "%lld", *reinterpret_cast<const long long*>(v)); return true; }
+    if (strcmp(tn, "System.UInt64") == 0) { sprintf_s(out, cap, "%llu", *reinterpret_cast<const unsigned long long*>(v)); return true; }
+    if (StrContains(tn, "Obscured")) { sprintf_s(out, cap, "(obscured)"); return true; }
+    return false;
+}
+
+// Name-only check, made BEFORE any value is read, so a struct is never copied into a small
+// buffer. Obscured* is listed as scalar but never read (FormatScalar prints "(obscured)").
+static bool IsScalarName(const char* tn)
+{
+    static const char* const kScalars[] = { "System.Boolean", "System.Int32", "System.UInt32",
+                                            "System.Single", "System.Int64", "System.UInt64" };
+    for (const char* s : kScalars) if (strcmp(tn, s) == 0) return true;
+    return LooksLikeEnum(tn) || StrContains(tn, "Obscured");
+}
+
+static bool IsReferenceTypeName(const char* tn)
+{
+    // Value types the probe can meet here are scalars, enums and a few game structs; the
+    // structs are only skipped. Everything in System.Collections, arrays and game classes
+    // is a reference.
+    if (strchr(tn, '[') || StrContains(tn, "System.Collections") || StrContains(tn, "System.String")) return true;
+    return false;
+}
+
+static int32_t ReadIntField(void* obj, const char* name)
+{
+    void* k = obj ? il2cpp_object_get_class(obj) : nullptr;
+    void* f = k ? FindFieldOnClassOrParents(k, name) : nullptr;
+    if (!f) return INT32_MIN;
+    int32_t v = 0;
+    il2cpp_field_get_value(obj, f, &v);
+    return v;
+}
+
+// Scalar instance fields of one object, on one line.
+static size_t ProbeObjectFields(void* obj, char* text, size_t cap, size_t pos, const char* indent)
+{
+    void* k = il2cpp_object_get_class(obj);
+    int shown = 0;
+    for (void* klass = k; klass && shown < 24; klass = il2cpp_class_get_parent ? il2cpp_class_get_parent(klass) : nullptr)
+    {
+        const char* kn = il2cpp_class_get_name(klass);
+        if (kn && (strcmp(kn, "Object") == 0 || strcmp(kn, "MonoBehaviour") == 0)) break;
+        void* iter = nullptr;
+        void* f = nullptr;
+        while ((f = il2cpp_class_get_fields(klass, &iter)) != nullptr && shown < 24)
+        {
+            if (il2cpp_field_get_flags(f) & 0x0010) continue;          // statics
+            char* tn = il2cpp_type_get_name(il2cpp_field_get_type(f));
+            if (!tn) continue;
+            uint8_t v[16] = {};
+            char val[48] = {};
+            bool scalar = false;
+            if (IsScalarName(tn))
+            {
+                if (!StrContains(tn, "Obscured")) il2cpp_field_get_value(obj, f, v);
+                scalar = FormatScalar(tn, v, val, sizeof(val));
+            }
+            if (scalar)
+            {
+                pos = ScanAppend(text, cap, pos, "%s%s.%s(%s)=%s\r\n", indent, kn ? kn : "?", il2cpp_field_get_name(f), tn, val);
+                ++shown;
+            }
+            if (il2cpp_free) il2cpp_free(tn);
+        }
+    }
+    return pos;
+}
+
+static void RunCubeProbe()
+{
+    char* text = g_heroScan->text;
+    const size_t cap = sizeof(g_heroScan->text) - 64;
+    size_t pos = ScanAppend(text, cap, 0, "=== Cube probe (read only) ===\r\n");
+    uintptr_t rva = 0;
+    int32_t build = g_shared ? g_shared->buildId : 0;
+    if (build == 10302) rva = 0x96D000;
+    else if (build == 10400) rva = 0xA7A700;
+    void* cls = nullptr;
+    if (rva) FindMethodByRva(rva, 2, &cls);
+    if (!cls)
+    {
+        pos = ScanAppend(text, cap, pos, "ERROR: Cube class not found (build %d).\r\n", build);
+        g_heroScan->length = static_cast<int32_t>(pos);
+        InterlockedExchange(&g_cubeProbeDone, 1);
+        return;
+    }
+    pos = ScanAppend(text, cap, pos, "class %s.%s (build %d)\r\n",
+                     il2cpp_class_get_namespace ? il2cpp_class_get_namespace(cls) : "", il2cpp_class_get_name(cls), build);
+
+    void* iter = nullptr;
+    void* f = nullptr;
+    while ((f = il2cpp_class_get_fields(cls, &iter)) != nullptr && pos < cap - 512)
+    {
+        int flags = il2cpp_field_get_flags(f);
+        if (!(flags & 0x0010) || (flags & 0x0040)) continue;          // statics only, no consts
+        char* tn = il2cpp_type_get_name(il2cpp_field_get_type(f));
+        if (!tn) continue;
+        const char* fn = il2cpp_field_get_name(f);
+        if (StrContains(tn, "System.Action") || StrContains(tn, "System.Func"))
+        {
+            if (il2cpp_free) il2cpp_free(tn);
+            continue;
+        }
+        uint8_t v[32] = {};
+        char val[64] = {};
+        bool knownStruct = StrContains(tn, "ItemEnchantData") || StrContains(tn, "ExtractionTarget");
+        if (knownStruct)
+            pos = ScanAppend(text, cap, pos, "S %s (%s) = (struct, skipped)\r\n", fn, tn);
+        else if (IsScalarName(tn))
+        {
+            if (!StrContains(tn, "Obscured")) il2cpp_field_static_get_value(f, v);
+            FormatScalar(tn, v, val, sizeof(val));
+            pos = ScanAppend(text, cap, pos, "S %s (%s) = %s\r\n", fn, tn, val);
+        }
+        else
+        {
+            void* obj = nullptr;
+            il2cpp_field_static_get_value(f, &obj);
+            if (!obj) pos = ScanAppend(text, cap, pos, "S %s (%s) = null\r\n", fn, tn);
+            else
+            {
+                void* ok = il2cpp_object_get_class(obj);
+                const char* on = ok ? il2cpp_class_get_name(ok) : "?";
+                if (strchr(tn, '[') && !StrContains(tn, "System.Collections"))
+                {
+                    uint32_t n = il2cpp_array_length ? il2cpp_array_length(obj) : 0;
+                    pos = ScanAppend(text, cap, pos, "S %s (%s) = array len %u\r\n", fn, tn, n);
+                }
+                else if (StrContains(tn, "System.Collections.Generic.List"))
+                {
+                    int32_t n = ReadIntField(obj, "_size");
+                    pos = ScanAppend(text, cap, pos, "S %s (%s) = list count %d\r\n", fn, tn, n);
+                    void* itemsField = FindFieldOnClassOrParents(ok, "_items");
+                    void* arr = nullptr;
+                    if (itemsField) il2cpp_field_get_value(obj, itemsField, &arr);
+                    // Elements are followed only for List<CubeInData>, a class: the other lists
+                    // here hold structs (AutoConsumedItem, AutoSynthesisResult, ...) whose bytes
+                    // are not pointers.
+                    bool followable = StrContains(tn, "CubeInData");
+                    for (int32_t i = 0; followable && arr && i < n && i < 6; ++i)
+                    {
+                        void* el = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(arr) + 0x20 + i * 8);
+                        if (!el) continue;
+                        pos = ScanAppend(text, cap, pos, "    [%d] %s\r\n", i, il2cpp_class_get_name(il2cpp_object_get_class(el)));
+                        pos = ProbeObjectFields(el, text, cap, pos, "      ");
+                    }
+                }
+                else if (StrContains(tn, "System.Collections.Generic.Dictionary") || StrContains(tn, "System.Collections.Generic.HashSet"))
+                {
+                    int32_t n = ReadIntField(obj, "_count");
+                    int32_t fr = ReadIntField(obj, "_freeCount");
+                    pos = ScanAppend(text, cap, pos, "S %s (%s) = count %d\r\n", fn, tn,
+                                     n == INT32_MIN ? -1 : n - (fr == INT32_MIN ? 0 : fr));
+                }
+                else if (StrContains(tn, "System.String"))
+                    pos = ScanAppend(text, cap, pos, "S %s (string) = (set)\r\n", fn);
+                else
+                {
+                    pos = ScanAppend(text, cap, pos, "S %s (%s) = object %s\r\n", fn, tn, on ? on : "?");
+                    pos = ProbeObjectFields(obj, text, cap, pos, "    ");
+                }
+            }
+        }
+        if (il2cpp_free) il2cpp_free(tn);
+    }
+    pos = ScanAppend(text, cap, pos, "=== end ===\r\n");
+    g_heroScan->length = static_cast<int32_t>(pos);
+    InterlockedExchange(&g_cubeProbeDone, 1);
+}
+
 static volatile LONG g_corrTestKey = 0;        // > 0: the item in the slot must have this key
 
 static void RunCorrosionTest(bool run, int32_t wantSlot)
@@ -5234,6 +5434,7 @@ static bool AutoCorrodeTick(ULONGLONG now)
 static void TestJobTick()
 {
     CorrosionWaitTick();
+    if (InterlockedExchange(&g_cubeProbeReq, 0)) { RunCubeProbe(); return; }
     LONG corr = InterlockedExchange(&g_corrTestReq, 0);
     if (corr) { RunCorrosionTest(corr == 2, static_cast<int32_t>(g_corrTestSlot)); return; }
     LONG slot = InterlockedExchange(&g_matTestSlot, -1);
@@ -8317,6 +8518,35 @@ static DWORD WINAPI WorkerThread(LPVOID)
                 }
                 g_heroScan->length = static_cast<int32_t>(pos);
                 g_heroScan->done = done;
+            }
+            else if (g_heroScan->command == 74)
+            {
+                // Cube state probe - reads static fields only, calls nothing.
+                g_heroScan->done = 0;
+                g_heroScan->length = 0;
+                memset(g_heroScan->text, 0, sizeof(g_heroScan->text));
+                if (!InstallSimUpdateHook())
+                {
+                    g_heroScan->length = static_cast<int32_t>(ScanAppend(
+                        g_heroScan->text, sizeof(g_heroScan->text), 0,
+                        "ERROR: could not install the per-frame hook on this build.\r\n"));
+                    g_heroScan->done = -1;
+                }
+                else
+                {
+                    InterlockedExchange(&g_cubeProbeDone, 0);
+                    InterlockedExchange(&g_cubeProbeReq, 1);
+                    for (int waited = 0; !g_cubeProbeDone && waited < 10000; waited += 50) Sleep(50);
+                    if (!g_cubeProbeDone)
+                    {
+                        InterlockedExchange(&g_cubeProbeReq, 0);
+                        g_heroScan->length = static_cast<int32_t>(ScanAppend(
+                            g_heroScan->text, sizeof(g_heroScan->text), 0,
+                            "ERROR: the per-frame hook did not run the probe (is the game paused or loading?).\r\n"));
+                        g_heroScan->done = -1;
+                    }
+                    else g_heroScan->done = 1;
+                }
             }
             else if (g_heroScan->command == 70)
             {
