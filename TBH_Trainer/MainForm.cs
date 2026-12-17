@@ -1,4 +1,4 @@
-#pragma warning disable CA1416
+﻿#pragma warning disable CA1416
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -74,15 +74,16 @@ internal sealed class MainForm : Form
     private GameBuildProfile _buildProfile = GameBuildProfile.V1008;
     private bool _buildDetected;
 
-    // === theme palette ===
-    private static readonly Color BgForm     = Color.FromArgb(16, 18, 24);
-    private static readonly Color BgInput    = Color.FromArgb(34, 37, 46);
-    private static readonly Color BtnBg      = Color.FromArgb(30, 33, 42);
-    private static readonly Color AccentCyan = Color.FromArgb(60, 220, 225);
-    private static readonly Color AccentPurp = Color.FromArgb(155, 110, 255);
-    private static readonly Color AccentDim  = Color.FromArgb(40, 70, 80);
-    private static readonly Color TextMain   = Color.FromArgb(224, 228, 236);
-    private static readonly Color TextDim    = Color.FromArgb(135, 140, 156);
+    // === theme palette (cyber HUD, see HudControls.cs) ===
+    private static readonly Color BgForm     = Hud.Bg;
+    private static readonly Color BgInput    = Color.FromArgb(8, 12, 19);
+    private static readonly Color BtnBg      = Hud.PanelHi;
+    private static readonly Color AccentCyan = Hud.Cyan;
+    private static readonly Color AccentPurp = Hud.Purple;
+    private static readonly Color AccentDim  = Hud.CyanDim;
+    private static readonly Color TextMain   = Hud.Text;
+    private static readonly Color TextDim    = Hud.TextDim;
+    private static readonly Color LogFore    = Color.FromArgb(110, 231, 200);
 
     private static readonly Bitmap? Logo = LoadEmbedded<Bitmap>("logo.png");
 
@@ -369,20 +370,19 @@ internal sealed class MainForm : Form
 
         // A tool window gets no minimize button from Windows (that is the price of staying out
         // of Alt+Tab), so hiding to the tray needs a control of its own.
-        var btnHide = new Button
+        var btnHide = new HudButton
         {
             Text = "Hide to tray",
             Location = new Point(448, 10), Size = new Size(120, 26),
-            FlatStyle = FlatStyle.Flat, BackColor = BtnBg, ForeColor = TextMain,
-            Font = new Font("Segoe UI", 8.5f), Cursor = Cursors.Hand
+            BackColor = BtnBg, ForeColor = TextMain,
+            Font = new Font(Hud.UiFamily, 8.5f, FontStyle.Bold)
         };
-        btnHide.FlatAppearance.BorderColor = AccentDim;
         btnHide.Click += (_, _) => HideToTray();
         _header.Controls.Add(btnHide);
         Controls.Add(_header);
 
         // === Tabs ===
-        _tabs = new TabControl
+        _tabs = new HudTabControl
         {
             Location = new Point(8, 84), Size = new Size(560, 618),
             DrawMode = TabDrawMode.OwnerDrawFixed, SizeMode = TabSizeMode.Fixed,
@@ -396,18 +396,18 @@ internal sealed class MainForm : Form
         Controls.Add(_tabs);
 
         // Log must exist before the tab builders and startup detection call Log().
-        var grpLog = new GroupBox
+        var grpLog = new HudGroupBox
         {
-            Text = "Log", Location = new Point(8, 710), Size = new Size(560, 150),
-            ForeColor = AccentCyan, Font = new Font("Segoe UI", 9, FontStyle.Bold), BackColor = BgForm
+            Text = "System log", Location = new Point(8, 710), Size = new Size(560, 150),
+            ForeColor = AccentCyan, Font = new Font(Hud.UiFamily, 9, FontStyle.Bold)
         };
         _txtLog = new TextBox
         {
-            Location = new Point(12, 20), Size = new Size(540, 118),
+            Location = new Point(10, 24), Size = new Size(540, 116),
             Multiline = true, ScrollBars = ScrollBars.Vertical, ReadOnly = true,
             MaxLength = 0,   // default is 32767 chars, after which a TextBox silently drops new text
-            BackColor = Color.FromArgb(12, 13, 18), ForeColor = Color.FromArgb(120, 220, 200),
-            Font = new Font("Consolas", 8.5f), BorderStyle = BorderStyle.FixedSingle
+            BackColor = BgInput, ForeColor = LogFore,
+            Font = new Font(Hud.MonoFamily, 8.5f), BorderStyle = BorderStyle.None
         };
         grpLog.Controls.Add(_txtLog);
         Controls.Add(grpLog);
@@ -462,7 +462,7 @@ internal sealed class MainForm : Form
         // === 3. Game Speed (Speedhack) ===
         _grpSpeed = MakeGroup(page, "3. Game Speed (Speedhack)", ref y, 140);
         var grp3 = _grpSpeed;
-        _chkSpeed = new CheckBox
+        _chkSpeed = new HudCheckBox
         {
             Text = "Enable Speedhack", Location = new Point(15, 24), AutoSize = true,
             ForeColor = TextMain
@@ -474,12 +474,12 @@ internal sealed class MainForm : Form
         _pnlSpeed = new Panel
         {
             Location = new Point(3, 48), Size = new Size(536, 88),
-            BackColor = BgForm, Visible = false
+            BackColor = Hud.Panel, Visible = false
         };
 
         _trkSpeed = new TrackBar
         {
-            Location = new Point(6, 0), Size = new Size(522, 45),
+            Location = new Point(6, 0), Size = new Size(522, 45), BackColor = Hud.Panel,
             Minimum = (int)MinSpeed, Maximum = (int)MaxSpeed, Value = 1, TickFrequency = 1
         };
         _trkSpeed.ValueChanged += OnSpeedSlider;
@@ -489,8 +489,8 @@ internal sealed class MainForm : Form
         _txtSpeed.Text = "1.0";
         _txtSpeed.KeyDown += OnSpeedKeyDown;
         _txtSpeed.Leave += (_, _) => CommitTypedSpeed();
-        _lblSpeedValue = new Label { Text = "Speed  1.00", Location = new Point(160, 55), AutoSize = true, ForeColor = AccentCyan, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
-        _lblSpeedStatus = new Label { Text = $"({MinSpeed:0}x - {MaxSpeed:0}x  -  type and press Enter, or drag)", Location = new Point(265, 56), AutoSize = true, ForeColor = Color.FromArgb(150, 150, 150), Font = new Font("Segoe UI", 8.5f) };
+        _lblSpeedValue = new Label { Text = "Speed  1.00", Location = new Point(160, 54), AutoSize = true, ForeColor = AccentCyan, Font = new Font(Hud.MonoFamily, 10.5f, FontStyle.Bold) };
+        _lblSpeedStatus = new Label { Text = $"({MinSpeed:0}x - {MaxSpeed:0}x  -  type and press Enter, or drag)", Location = new Point(265, 56), AutoSize = true, ForeColor = TextDim, Font = new Font(Hud.UiFamily, 8.5f) };
 
         _pnlSpeed.Controls.AddRange(new Control[] { _trkSpeed, _txtSpeed, _lblSpeedValue, _lblSpeedStatus });
         grp3.Controls.Add(_pnlSpeed);
@@ -501,7 +501,7 @@ internal sealed class MainForm : Form
         var grp6 = _grpBoxes;
 
         // Opens stage boxes one at a time: box found -> wait 2s -> open -> 2s -> next.
-        _chkAutoOpenBoxes = new CheckBox
+        _chkAutoOpenBoxes = new HudCheckBox
         {
             Text = "Auto open boxes (every 2s)", Location = new Point(15, 26), AutoSize = true,
             ForeColor = TextMain, Checked = true
@@ -512,7 +512,7 @@ internal sealed class MainForm : Form
         // Materials go to the Material Stash tab (DLC) through the game's own move handler, and
         // to the ordinary stash when the tab is not owned or turns a material away. Gear is only
         // kept at level 90+ and lower gear stays in the bag.
-        _chkBagToStash = new CheckBox
+        _chkBagToStash = new HudCheckBox
         {
             Text = "Bag → stash when full", Location = new Point(230, 26), AutoSize = true,
             ForeColor = TextMain, Checked = true
@@ -546,7 +546,7 @@ internal sealed class MainForm : Form
             + "\r\nchecked and the job stops on anything unexpected. Then the game's own sort runs on every tab.");
 
         // Off by default: corrosion deletes gear for good.
-        _chkAutoCorrode = new CheckBox
+        _chkAutoCorrode = new HudCheckBox
         {
             Text = "Auto corrode gear < lv90 when the bag is full", Location = new Point(15, 92), AutoSize = true,
             ForeColor = TextMain, Checked = false
@@ -665,13 +665,13 @@ internal sealed class MainForm : Form
         page.Controls.AddRange(new Control[] { _cmbHeroIndex, _cmbHeroStat, _txtHeroValue, _btnWriteHeroStat });
 
         // Combat toggles: on by default, applied automatically on Connect.
-        _chkOneHitKill = new CheckBox
+        _chkOneHitKill = new HudCheckBox
         {
             Text = "One-hit kill (monsters at 1 HP)", Location = new Point(14, 84), AutoSize = true,
             ForeColor = TextMain, Checked = true
         };
         _chkOneHitKill.CheckedChanged += (_, _) => ApplyCombatToggle(12, _chkOneHitKill.Checked);
-        _chkGodMode = new CheckBox
+        _chkGodMode = new HudCheckBox
         {
             Text = "God mode (HP refill 33ms + Armor)", Location = new Point(280, 84), AutoSize = true,
             ForeColor = TextMain, Checked = true
@@ -701,8 +701,8 @@ internal sealed class MainForm : Form
         {
             Location = new Point(14, 162), Size = new Size(514, 410),
             Multiline = true, ScrollBars = ScrollBars.Both, WordWrap = false, ReadOnly = true,
-            BackColor = Color.FromArgb(12, 13, 18), ForeColor = Color.FromArgb(120, 220, 200),
-            Font = new Font("Consolas", 8.5f), BorderStyle = BorderStyle.FixedSingle
+            BackColor = BgInput, ForeColor = LogFore,
+            Font = new Font(Hud.MonoFamily, 8.5f), BorderStyle = BorderStyle.FixedSingle
         };
         page.Controls.Add(_txtHeroReport);
     }
@@ -711,21 +711,42 @@ internal sealed class MainForm : Form
     {
         var page = _tabs.TabPages[e.Index];
         bool selected = e.Index == _tabs.SelectedIndex;
-        using (var b = new SolidBrush(selected ? AccentDim : BtnBg))
-            e.Graphics.FillRectangle(b, e.Bounds);
+        var g = e.Graphics;
+        var r = e.Bounds;
+        using (var bg = new SolidBrush(Hud.Bg)) g.FillRectangle(bg, Rectangle.Inflate(r, 2, 2));
+        var plate = new Rectangle(r.X + 1, r.Y + 1, r.Width - 3, r.Height - 3);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var path = Hud.Chamfer(plate, 7))
+        {
+            using (var fill = new System.Drawing.Drawing2D.LinearGradientBrush(plate,
+                       selected ? Hud.Mix(Hud.PanelHi, Hud.Cyan, 0.22f) : Hud.Panel,
+                       selected ? Hud.PanelHi : Hud.Bg, 90f))
+                g.FillPath(fill, path);
+            using var edge = new Pen(selected ? Hud.Cyan : Hud.Line);
+            g.DrawPath(edge, path);
+        }
+        if (selected)
+        {
+            // Glowing underline under the active tab.
+            using var glow = new Pen(Color.FromArgb(90, Hud.Cyan), 4f);
+            g.DrawLine(glow, plate.Left + 10, plate.Bottom - 1, plate.Right - 10, plate.Bottom - 1);
+            using var line = new Pen(Hud.Cyan, 2f);
+            g.DrawLine(line, plate.Left + 10, plate.Bottom - 1, plate.Right - 10, plate.Bottom - 1);
+        }
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+        string label = (selected ? "▸ " : "") + page.Text.ToUpperInvariant();
         TextRenderer.DrawText(
-            e.Graphics, page.Text, _tabs.Font, e.Bounds,
-            selected ? AccentCyan : TextDim,
+            g, label, _tabs.Font, plate,
+            selected ? Hud.Cyan : TextDim,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     private GroupBox MakeGroup(Control parent, string text, ref int y, int height)
     {
-        var g = new GroupBox
+        var g = new HudGroupBox
         {
             Text = text, Location = new Point(4, y), Size = new Size(544, height),
-            ForeColor = AccentCyan, Font = new Font("Segoe UI", 9, FontStyle.Bold),
-            BackColor = BgForm
+            ForeColor = AccentCyan, Font = new Font(Hud.UiFamily, 9, FontStyle.Bold)
         };
         parent.Controls.Add(g);
         y += height + 6;
@@ -734,25 +755,18 @@ internal sealed class MainForm : Form
 
     private Button MakeBtn(string text, int x, int y, int w)
     {
-        var b = new ThemedButton
+        return new HudButton
         {
             Text = text, Location = new Point(x, y), Size = new Size(w, 30),
-            FlatStyle = FlatStyle.Flat, BackColor = BtnBg,
-            ForeColor = TextMain, Font = new Font("Segoe UI", 9, FontStyle.Bold),
-            Cursor = Cursors.Hand
+            BackColor = BtnBg, ForeColor = TextMain, Font = new Font(Hud.UiFamily, 9, FontStyle.Bold)
         };
-        b.FlatAppearance.BorderColor = AccentCyan;
-        b.FlatAppearance.BorderSize = 1;
-        b.FlatAppearance.MouseOverBackColor = AccentDim;
-        b.FlatAppearance.MouseDownBackColor = AccentCyan;
-        return b;
     }
 
     private TextBox MakeTxt(int x, int y, int w) => new()
     {
         Location = new Point(x, y), Width = w,
         BackColor = BgInput, ForeColor = AccentCyan,
-        BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 10, FontStyle.Bold)
+        BorderStyle = BorderStyle.FixedSingle, Font = new Font(Hud.MonoFamily, 10, FontStyle.Bold)
     };
 
     private void PaintHeader(object? sender, PaintEventArgs e)
@@ -764,8 +778,20 @@ internal sealed class MainForm : Form
         var rect = _header.ClientRectangle;
 
         using (var bg = new System.Drawing.Drawing2D.LinearGradientBrush(
-            rect, Color.FromArgb(18, 20, 30), Color.FromArgb(36, 26, 54), 8f))
+            rect, Color.FromArgb(10, 16, 26), Color.FromArgb(30, 18, 52), 8f))
             g.FillRectangle(bg, rect);
+        // HUD grid: faint cyan lines every 16 px, fading out toward the right.
+        for (int gx = 0; gx < rect.Width; gx += 16)
+        {
+            int a = Math.Max(4, 22 - gx / 30);
+            using var gp = new Pen(Color.FromArgb(a, Hud.Cyan));
+            g.DrawLine(gp, gx, 0, gx, rect.Height);
+        }
+        for (int gy = 0; gy < rect.Height; gy += 16)
+        {
+            using var gp = new Pen(Color.FromArgb(14, Hud.Cyan));
+            g.DrawLine(gp, 0, gy, rect.Width, gy);
+        }
 
         int tx = 14;
         if (Logo != null)
@@ -794,16 +820,22 @@ internal sealed class MainForm : Form
         // is drawn when it fits and the short one otherwise, rather than being cut off mid-word
         // the way the full build list was.
         int room = KofiLeft - tx - 10;
-        string tag = $"Taskbar Hero 1.00.08–1.00.09, 1.2.4–1.3.2   •   ACTk + Speed + Hero + Stash";
+        string tag = $"Taskbar Hero 1.00.08–1.00.09, 1.2.4–1.4.0   •   ACTk + Speed + Hero + Stash";
         if (g.MeasureString(tag, tagFont).Width > room)
-            tag = "Taskbar Hero 1.00.08–1.3.2   •   ACTk + Speed + Hero + Stash";
+            tag = "Taskbar Hero 1.00.08–1.4.0   •   ACTk + Speed + Hero + Stash";
         if (g.MeasureString(tag, tagFont).Width > room)
             tag = "ACTk + Speed + Hero + Stash";
-        using (var tg = new SolidBrush(Color.FromArgb(120, 125, 142)))
+        using (var tg = new SolidBrush(TextDim))
             g.DrawString(tag, tagFont, tg, tx, 50);
 
-        using var pen = new Pen(AccentCyan, 2);
-        g.DrawLine(pen, 0, rect.Height - 2, rect.Width, rect.Height - 2);
+        // Base line: a glow band under a crisp neon line, with a brighter segment on the left.
+        using (var glow = new Pen(Color.FromArgb(60, Hud.Cyan), 5))
+            g.DrawLine(glow, 0, rect.Height - 2, rect.Width, rect.Height - 2);
+        using (var pen = new Pen(Hud.CyanDim, 1))
+            g.DrawLine(pen, 0, rect.Height - 2, rect.Width, rect.Height - 2);
+        using (var hot = new System.Drawing.Drawing2D.LinearGradientBrush(
+                   new Rectangle(0, rect.Height - 3, rect.Width, 3), Hud.Cyan, Hud.Purple, 0f))
+            g.FillRectangle(hot, 0, rect.Height - 3, rect.Width * 2 / 3, 2);
     }
 
     // The log used to grow for the whole session - a trainer left open overnight ends up with
