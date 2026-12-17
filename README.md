@@ -110,6 +110,31 @@ TrainerBuild\       ไฟล์ที่ใช้งานจริง (ไม�
 
 lock ทำงานอยู่ใน hook ที่อยู่ในเกม และผูกกับ**ช่อง** hero ไม่ใช่ตัวละคร จัดทัพใหม่ก็ยังอมตะ ตั้งแต่ v1.4.3 **กด Disconnect หรือปิด trainer แล้ว hook จะหยุดทุกอย่าง** (คืน speed ปกติ) จนกว่าจะ Connect ใหม่
 
+## รองรับเกม 1.4.0 (2026-12-17, ยังไม่ออก release)
+
+เกม 1.4.0 (Steam build 27463933) เป็นอัปเดตใหญ่: คลาสเพิ่มจาก 23,713 เป็น 26,511, มีด่านใหม่ (crack, dungeon, guild boss),
+Cube ถูกเขียนใหม่ (166 → 310 method) และ **เกมมีระบบกัดกร่อนอัตโนมัติของตัวเอง** (Cube auto trigger / AutoCorrosion)
+
+จับคู่จาก Il2CppDumper dump ของ 1.4.0 เทียบกับ 1.3.1: คลาสจับด้วยรูปร่าง (ชนิด field + signature ของ method),
+method จับด้วย signature ในคลาส แล้วแยกตัวปลอม (clone) ด้วยจำนวน call site `E8` ใน GameAssembly.dll — file offset = RVA - 0x1600
+
+| ส่วน | 1.4.0 |
+|---|---|
+| ACTk 6 ตัว | ตรง prologue ทั้ง 6 (boei / boej / boek / bodm / Update / OnApplicationPause) |
+| Hero stats, god mode, one-hit | Unit field ที่ใช้ไม่ขยับ (0x100–0x2F8), health controller pp → qa layout เดิม, max HP +0x50 |
+| เปิดกล่อง | zt.xl.lub (ตัวที่ StageBox ใช้, 94 call) |
+| Bag → stash, ช่อง, คลัง | tc.kcx (drop), tc.kej (uid), zt.Stash.nhh |
+| คลังวัตถุดิบ DLC | zt.xy.mbu (DLC), mca (นับ), mbx (เพิ่ม) |
+| ค่าบัญชี | AccountStatus.who / whp |
+| จัดเรียงคลัง/กระเป๋า | zt.Stash.nhf, zt.xl.lsv |
+| ค่าปนเปื้อน, นับการสุ่มกล่อง, ดูฮีโร่ตาย | mfr / mef, StageManager.kvx, Hero.ifm |
+| **กัดกร่อน (ปุ่ม + สวิตช์)** | **ปิดไว้บน 1.4.0** — Cube เปลี่ยนเกือบทั้งคลาส ยังไม่ได้แมปตัวกด/สถานะ cube |
+
+god mode: `pw.igj` (damage override ของ health controller ฝั่ง monster/hero บางตัว) เปลี่ยน prologue เป็น
+`mov rax,rsp; mov [rax+8],rbx; mov [rax+10h],rdi; push rbp` — detour รับได้ทั้งแบบเก่าและแบบนี้ (12 byte, ไม่มี RIP-relative)
+
+**ยังไม่ได้ทดสอบในเกม**
+
 ## เปลี่ยนแปลงใน v3.2.0 (2026-12-01)
 
 นำเข้าจาก `TBH-Trainer-3.0.0-local-src-20261130.zip` (ฐาน v3.1.0) แล้ว merge กับ v3.1.1 หัวข้อย่อยด้านล่างคัดมาจาก README ของ build นั้นตามเดิม ยกเว้นเรื่องปิด auto update ที่ไม่ได้นำมา

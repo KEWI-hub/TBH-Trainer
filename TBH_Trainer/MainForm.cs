@@ -1386,8 +1386,11 @@ internal sealed class MainForm : Form
     private void SetGameApiControlsEnabled(bool enabled)
     {
         _btnBagToStashNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
-        // The cube path is mapped for 1.3.2 only; the hook says so if pressed on another build.
-        _btnCorrodeNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
+        // The cube path is mapped for 1.3.2 only. 1.4.0 rebuilt the cube (and added the game's
+        // own auto corrosion), so the button and the switch stay off there.
+        bool cubeMapped = _buildProfile.BuildId == 10302;
+        _btnCorrodeNow.Enabled = enabled && cubeMapped && _buildProfile.SlotMoveRva > 0;
+        _chkAutoCorrode.Enabled = enabled && cubeMapped;
         _btnSortStash.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
         _btnChestLog.Enabled = enabled && _buildProfile.BoxCountRva > 0;
         _btnStashList.Enabled = enabled && _buildProfile.SlotUidRva > 0;

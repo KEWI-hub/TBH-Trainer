@@ -4032,9 +4032,20 @@ static volatile LONG g_matPullDone = 0;
 //   adder : wb.kby(int,ulong,int,out int)     / wb.kcc 0xA12260              (7 calls, the
 //           0x9CE6D0                            one the move handlers call)
 //   decoy : wb.kbx 0x9CE420                   / wb.kcb 0xA11FB0              (11-14 calls)
-static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132)
+// 1.4.0 (class zt.xy): count mca 0xB37EB0 (5 calls), adder mbx 0xB37AE0 (6 calls), decoy mbw
+// 0xB37A50 (11 calls) - the same count/adder/decoy pattern as before.
+// Any other build gets 0, so FindMethodByRva finds nothing instead of whatever method happens
+// to sit at an old address.
+static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140)
 {
-    return (g_shared && g_shared->buildId >= 10302) ? v132 : v131;
+    if (!g_shared) return 0;
+    switch (g_shared->buildId)
+    {
+    case 10301: return v131;
+    case 10302: return v132;
+    case 10400: return v140;
+    default:    return 0;
+    }
 }
 
 // The Material Stash's own count: no-argument int, 5 call sites. Main thread
@@ -4042,7 +4053,7 @@ static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132)
 static int32_t MatStashCount()
 {
     static void* s_m = nullptr;
-    if (!s_m) s_m = FindMethodByRva(MatStashRva(0x9CECB0, 0xA12840), 0, nullptr);
+    if (!s_m) { uintptr_t r = MatStashRva(0x9CECB0, 0xA12840, 0xB37EB0); if (r) s_m = FindMethodByRva(r, 0, nullptr); }
     if (!s_m) return -1;
     void* exc = nullptr;
     void* boxed = il2cpp_runtime_invoke(s_m, nullptr, nullptr, &exc);
@@ -4055,7 +4066,7 @@ static int32_t MatStashCount()
 static bool MatStashAdd(uint64_t uid, int32_t key, int32_t quantity, int32_t* result)
 {
     static void* s_m = nullptr;
-    if (!s_m) s_m = FindMethodByRva(MatStashRva(0x9CE6D0, 0xA12260), 4, nullptr);
+    if (!s_m) { uintptr_t r = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0); if (r) s_m = FindMethodByRva(r, 4, nullptr); }
     if (!s_m) return false;
     int32_t remaining = -1;
     void* args[4] = { &key, &uid, &quantity, &remaining };
@@ -4071,8 +4082,8 @@ static void RunMatStashAdd(int32_t stashIndex, int32_t which, int32_t srcType)
 {
     char* text = g_heroScan->text;
     const size_t cap = sizeof(g_heroScan->text);
-    const uintptr_t kAdderKbx = MatStashRva(0x9CE420, 0xA11FB0);   // decoy - 14 / 11 call sites
-    const uintptr_t kAdderKby = MatStashRva(0x9CE6D0, 0xA12260);   // real adder - 7 call sites
+    const uintptr_t kAdderKbx = MatStashRva(0x9CE420, 0xA11FB0, 0xB37A50);   // decoy - 14 / 11 / 11 call sites
+    const uintptr_t kAdderKby = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0);   // real adder - 7 / 7 / 6 call sites
     uintptr_t rva = which == 2 ? kAdderKby : kAdderKbx;
 
     size_t pos = ScanAppend(text, cap, 0,
@@ -4644,8 +4655,12 @@ static bool ResolveCubeApi(CubeApi* a, char* err, size_t errCap)
     if (ok) { *a = s; return true; }
     if (!g_shared || g_shared->buildId != 10302)
     {
-        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2 (this build id %d)",
-                  g_shared ? g_shared->buildId : -1);
+        // 1.4.0 rewrote the cube (310 methods, up from 166) and added the game's own auto
+        // corrosion; its trigger and busy/ready state are not mapped yet, so nothing is called.
+        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2 (this build id %d)%s",
+                  g_shared ? g_shared->buildId : -1,
+                  (g_shared && g_shared->buildId == 10400)
+                      ? " - game 1.4.0 rebuilt the cube and has its own auto corrosion" : "");
         return false;
     }
     if (!s.jjb) s.jjb = FindMethodByRva(0x962760, 0, &s.cls);
@@ -5252,11 +5267,15 @@ static void SortStashTabs()
     static void* s_sortAll = nullptr;
     static void* s_sortBag = nullptr;
     static bool  s_tried = false;
-    if (!s_tried && g_shared && g_shared->buildId == 10302)
+    // 1.4.0: zt.Stash.nhf() 0xBD0FF0 (only calls nhg(int), the tab sort the stash UI calls
+    // twice) and zt.xl.lsv() 0xAFA200, one of three clones (lsv/iyb/buf) whose calls mirror
+    // nhg's, with no direct callers - the same delegate-reached shape as bfv on 1.3.2.
+    if (!s_tried && g_shared && (g_shared->buildId == 10302 || g_shared->buildId == 10400))
     {
         s_tried = true;
-        s_sortAll = FindMethodByRva(0xA792C0, 0, nullptr);
-        s_sortBag = FindMethodByRva(0x9A9B70, 0, nullptr);
+        bool v140 = g_shared->buildId == 10400;
+        s_sortAll = FindMethodByRva(v140 ? 0xBD0FF0 : 0xA792C0, 0, nullptr);
+        s_sortBag = FindMethodByRva(v140 ? 0xAFA200 : 0x9A9B70, 0, nullptr);
     }
     void* exc = nullptr;
     if (s_sortAll)
@@ -5843,12 +5862,15 @@ static bool ResolvePollution()
 {
     if (g_pollState != 0) return g_pollState == 1;
     if (!g_shared || g_shared->buildId == 0) return false;            // build not published yet
-    if (g_shared->buildId != 10302) { g_pollState = -1; return false; }
+    if (g_shared->buildId != 10302 && g_shared->buildId != 10400) { g_pollState = -1; return false; }
     // The two classes are found through methods of theirs; the methods are never called.
+    // 1.4.0: PlaguelandsController.mfr / Plaguelands.mef; both classes keep the 1.3.x layout
+    // (controller +0x20 -> zt.yf with the ObscuredLong at +0x10).
+    bool v140 = g_shared->buildId == 10400;
     void* ctrlClass = nullptr;
     void* plClass = nullptr;
-    FindMethodByRva(0xA01990, 1, &ctrlClass);                         // PlaguelandsController.kgs
-    FindMethodByRva(0xA02D30, 1, &plClass);                           // Plaguelands.kfk
+    FindMethodByRva(v140 ? 0xB25F00 : 0xA01990, 1, &ctrlClass);       // PlaguelandsController.kgs
+    FindMethodByRva(v140 ? 0xB27080 : 0xA02D30, 1, &plClass);         // Plaguelands.kfk
     if (plClass && ctrlClass && il2cpp_class_get_name)
     {
         const char* ctrlName = il2cpp_class_get_name(ctrlClass);
@@ -6020,12 +6042,12 @@ static size_t AppendDropStats(char* text, size_t cap, size_t pos)
     }
     else
         pos = ScanAppend(text, cap, pos, "  contamination: %s\r\n",
-            g_pollState == -1 ? "reader needs game build 1.3.2"
+            g_pollState == -1 ? "reader needs game build 1.3.2 or 1.4.0"
           : g_pollState == -2 ? "Plaguelands controller not found"
           :                     "not read yet");
     if (g_dropRollTapState != 1)
         pos = ScanAppend(text, cap, pos, "  (stage-boss counter not installed: %s)\r\n",
-            g_dropRollTapState == -1 ? "it needs game build 1.3.2"
+            g_dropRollTapState == -1 ? "it needs game build 1.3.2 or 1.4.0"
           : g_dropRollTapState == -2 ? "the roll function's prologue did not match"
           :                            "waiting for the trainer to publish the game build");
     if (!g_oneHitKill)
@@ -6362,10 +6384,12 @@ static bool InstallDropRollTap()
     // The frame hook runs before the trainer has published the build, so wait for it rather
     // than give up on the first frame - that is exactly how the first version never installed.
     if (!g_shared || g_shared->buildId == 0) return false;
-    if (g_shared->buildId != 10302) { g_dropRollTapState = -1; return false; }   // RVA measured on 1.3.2 only
+    // RVA measured on 1.3.2; on 1.4.0 the same method is StageManager.kvx 0xA3C300
+    if (g_shared->buildId != 10302 && g_shared->buildId != 10400) { g_dropRollTapState = -1; return false; }
     // mov [rsp+8],rbx; mov [rsp+10h],rbp - two whole instructions, nothing RIP-relative
     static const uint8_t kProl[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
-    uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) + 0x932FF0;
+    uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) +
+                      (g_shared->buildId == 10400 ? 0xA3C300 : 0x932FF0);
     bool on = InstallDetourAt(target, kProl, sizeof(kProl),
                               reinterpret_cast<void*>(&HookedDropRoll),
                               reinterpret_cast<void**>(&g_origDropRoll));
@@ -6432,10 +6456,12 @@ static bool InstallHeroDeathTap()
 {
     if (g_heroDeathTapState != 0) return g_heroDeathTapState == 1;
     if (!g_shared || g_shared->buildId == 0) return false;
-    if (g_shared->buildId != 10302) { g_heroDeathTapState = -1; return false; }
+    // 1.4.0: Hero.ifm 0x11FE980, the only override bool (Unit) on Hero, same prologue
+    if (g_shared->buildId != 10302 && g_shared->buildId != 10400) { g_heroDeathTapState = -1; return false; }
     // mov [rsp+20h],rbx; push rsi; sub rsp,30h - whole instructions, nothing RIP-relative
     static const uint8_t kProl[10] = { 0x48, 0x89, 0x5C, 0x24, 0x20, 0x56, 0x48, 0x83, 0xEC, 0x30 };
-    uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) + 0xE19EF0;
+    uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) +
+                      (g_shared->buildId == 10400 ? 0x11FE980 : 0xE19EF0);
     bool on = InstallDetourAt(target, kProl, sizeof(kProl),
                               reinterpret_cast<void*>(&HookedHeroDie),
                               reinterpret_cast<void**>(&g_origHeroDie));
@@ -6447,7 +6473,7 @@ static size_t AppendHeroDeaths(char* text, size_t cap, size_t pos)
 {
     if (g_heroDeathTapState != 1)
         return ScanAppend(text, cap, pos, "hero deaths: watcher not installed (%s)\r\n",
-            g_heroDeathTapState == -1 ? "needs game build 1.3.2"
+            g_heroDeathTapState == -1 ? "needs game build 1.3.2 or 1.4.0"
           : g_heroDeathTapState == -2 ? "prologue did not match" : "waiting for the build");
     LONG total = g_heroDeaths;
     pos = ScanAppend(text, cap, pos, "hero deaths: %ld\r\n", total);
@@ -6473,10 +6499,18 @@ static bool InstallDamageDetour(int32_t rva, void* replacement, HeroDamageFn* or
     uint8_t* target = static_cast<uint8_t*>(MethodPointer(method));
     if (!target) return false;
 
-    // "mov [rsp+8],rbx; push rdi; sub rsp,50h" - refuse to patch anything else.
-    static const uint8_t kPrologue[10] =
+    // "mov [rsp+8],rbx; push rdi; sub rsp,50h" - or, for the monster/hero override pw.igj on
+    // 1.4.0, "mov rax,rsp; mov [rax+8],rbx; mov [rax+10h],rdi; push rbp". Both are whole
+    // instructions with nothing RIP-relative; refuse to patch anything else.
+    static const uint8_t kPrologueA[10] =
         { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x50 };
-    if (memcmp(target, kPrologue, sizeof(kPrologue)) != 0) return false;
+    static const uint8_t kPrologueB[12] =
+        { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x78, 0x10, 0x55 };
+    const uint8_t* kPrologue = nullptr;
+    size_t prologueLen = 0;
+    if (memcmp(target, kPrologueA, sizeof(kPrologueA)) == 0) { kPrologue = kPrologueA; prologueLen = sizeof(kPrologueA); }
+    else if (memcmp(target, kPrologueB, sizeof(kPrologueB)) == 0) { kPrologue = kPrologueB; prologueLen = sizeof(kPrologueB); }
+    else return false;
     if ((reinterpret_cast<uintptr_t>(target) & 7) != 0) return false;
 
     uint8_t* stub = nullptr;
@@ -6496,8 +6530,8 @@ static bool InstallDamageDetour(int32_t rva, void* replacement, HeroDamageFn* or
     };
     absJmp(stub, replacement);
     uint8_t* tramp = stub + 32;
-    memcpy(tramp, kPrologue, sizeof(kPrologue));
-    absJmp(tramp + sizeof(kPrologue), target + sizeof(kPrologue));
+    memcpy(tramp, kPrologue, prologueLen);
+    absJmp(tramp + prologueLen, target + prologueLen);
 
     DWORD old = 0;
     if (!VirtualProtect(target, 8, PAGE_EXECUTE_READWRITE, &old)) return false;
