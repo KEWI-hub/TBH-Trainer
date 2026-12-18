@@ -4646,33 +4646,48 @@ static volatile LONG g_corrTestReq = 0;        // 1 = dry run, 2 = run
 static volatile LONG g_corrTestSlot = -1;
 static volatile LONG g_corrTestDone = 0;       // 1 = finished (report in g_heroScan->text)
 
-struct CubeApi { void* cls; void* jjb; void* jki; void* jmk; void* jle; void* jnw; void* lel; void* fRecipe; void* fReady; };
+// Game 1.4.0 (build 10400), mapped 2026-12-18 from disassembly plus a live read of the cube
+// (hook command 74: empty / lv80 gear inside / emptied again, with the corrosion recipe picked):
+//   Cube.les() 0xA6B0C0      items in the cube (counts CubeInData whose IsEmpty is false)
+//   Cube.lhl(ERecipeType) 0xA70BF0  selects a recipe (returns bool)
+//   Cube.lkb(ESlotType,int) 0xA7A700 puts a slot's item in the cube (EAddCubeResult)
+//   Cube.liv(bool) 0xA75BB0  TriggerCurrentRecipeLogic. The game's own auto corrosion round
+//                            (RunAutoAlchemyAndCorrosionRoundAsync) calls liv(false) after
+//                            checking lfe(), then waits while leo() is true - the same is done here.
+//   Cube.leo() 0xA6ADD0      true = cube busy (lfe refuses to trigger while it is true)
+//   Cube.bwlr (zu)           current recipe (null = none), zu.nlr() 0xBE19F0 its ERecipeType
+//   Cube.bwmj (bool)         ready: false with the recipe picked and the cube empty, true with
+//                            the lv80 item in it (seen live), read by lfe() at +0x2C9
+struct CubeApi { void* cls; void* jjb; void* jki; void* jmk; void* jle; void* jnw; void* lel; void* fRecipe; void* fReady; bool triggerTakesBool; };
 
 static bool ResolveCubeApi(CubeApi* a, char* err, size_t errCap)
 {
     static CubeApi s = {};
     static bool ok = false;
     if (ok) { *a = s; return true; }
-    if (!g_shared || g_shared->buildId != 10302)
+    int32_t build = g_shared ? g_shared->buildId : -1;
+    struct Map { uintptr_t count, select, add, trigger, busy, recipeType; const char* fRecipe; const char* fReady; int triggerArgs; };
+    Map m = {};
+    if (build == 10302)
+        m = { 0x962760, 0x964E80, 0x96D000, 0x968460, 0x973580, 0xA86A40, "bikk", "bilc", 0 };
+    else if (build == 10400)
+        m = { 0xA6B0C0, 0xA70BF0, 0xA7A700, 0xA75BB0, 0xA6ADD0, 0xBE19F0, "bwlr", "bwmj", 1 };
+    else
     {
-        // 1.4.0 rewrote the cube (310 methods, up from 166) and added the game's own auto
-        // corrosion; its trigger and busy/ready state are not mapped yet, so nothing is called.
-        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2 (this build id %d)%s",
-                  g_shared ? g_shared->buildId : -1,
-                  (g_shared && g_shared->buildId == 10400)
-                      ? " - game 1.4.0 rebuilt the cube and has its own auto corrosion" : "");
+        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2 and 1.4.0 (this build id %d)", build);
         return false;
     }
-    if (!s.jjb) s.jjb = FindMethodByRva(0x962760, 0, &s.cls);
-    if (!s.jki) s.jki = FindMethodByRva(0x964E80, 1, nullptr);
-    if (!s.jmk) s.jmk = FindMethodByRva(0x96D000, 2, nullptr);
-    if (!s.jle) s.jle = FindMethodByRva(0x968460, 0, nullptr);
-    if (!s.jnw) s.jnw = FindMethodByRva(0x973580, 0, nullptr);
-    if (!s.lel) s.lel = FindMethodByRva(0xA86A40, 0, nullptr);
+    s.triggerTakesBool = m.triggerArgs == 1;
+    if (!s.jjb) s.jjb = FindMethodByRva(m.count, 0, &s.cls);
+    if (!s.jki) s.jki = FindMethodByRva(m.select, 1, nullptr);
+    if (!s.jmk) s.jmk = FindMethodByRva(m.add, 2, nullptr);
+    if (!s.jle) s.jle = FindMethodByRva(m.trigger, m.triggerArgs, nullptr);
+    if (!s.jnw) s.jnw = FindMethodByRva(m.busy, 0, nullptr);
+    if (!s.lel) s.lel = FindMethodByRva(m.recipeType, 0, nullptr);
     if (s.cls && il2cpp_class_get_field_from_name)
     {
-        if (!s.fRecipe) s.fRecipe = il2cpp_class_get_field_from_name(s.cls, "bikk");
-        if (!s.fReady)  s.fReady  = il2cpp_class_get_field_from_name(s.cls, "bilc");
+        if (!s.fRecipe) s.fRecipe = il2cpp_class_get_field_from_name(s.cls, m.fRecipe);
+        if (!s.fReady)  s.fReady  = il2cpp_class_get_field_from_name(s.cls, m.fReady);
     }
     if (!s.jjb || !s.jki || !s.jmk || !s.jle || !s.jnw || !s.lel || !s.fRecipe || !s.fReady)
     {
@@ -4701,6 +4716,16 @@ static bool InvokeInt(void* m, void* obj, void** args, int32_t* out, bool isBool
     return true;
 }
 
+// Presses the cube's trigger. 1.3.2: jle(). 1.4.0: liv(false), the call the game's own auto
+// corrosion round makes.
+static bool CubeTrigger(const CubeApi& a)
+{
+    if (!a.triggerTakesBool) return InvokeInt(a.jle, nullptr, nullptr, nullptr);
+    bool manual = false;
+    void* args[1] = { &manual };
+    return InvokeInt(a.jle, nullptr, args, nullptr);
+}
+
 static int32_t CubeCount(const CubeApi& a)  { int32_t n = -1; return InvokeInt(a.jjb, nullptr, nullptr, &n) ? n : -1; }
 static int32_t CubeBusy(const CubeApi& a)   { int32_t b = -1; return InvokeInt(a.jnw, nullptr, nullptr, &b, true) ? b : -1; }
 static int32_t CubeReady(const CubeApi& a)
@@ -4724,7 +4749,10 @@ static const char* kAddCubeNames[] = {
     "NotMatchCrafting", "NotMatchDecoration", "NotMatchEngraving", "NotMatchInscription", "NotMatchOffering",
     "NotMatchExtraction", "NotValidItem", "NotValidRecipe", "CannotSynthesisCosmic", "BlockedItem",
     "ReservedSoulStone", "ServerPendingItem", "LowTierSynthesis", "AlreadyInCubeSameItem",
-    "AlreadyInCubeSoRemoved", "DeleteItemOnlyAlchemy" };
+    "AlreadyInCubeSoRemoved", "DeleteItemOnlyAlchemy",
+    // added in 1.4.0
+    "CubeIsRunning", "LowCubeLevel", "NotMatchAttunement", "ReliquaryHasEquippedRelics",
+    "LostGearCannotExtract", "NotMatchAutoFillCategory" };
 
 // After the trigger the server answers asynchronously, so the result is read on later frames.
 static struct
@@ -5088,7 +5116,7 @@ static void RunCorrosionTest(bool run, int32_t wantSlot)
     }
 
     // 3. Press trigger, then watch the bag slot on later frames.
-    bool trigOk = InvokeInt(a.jle, nullptr, nullptr, nullptr);
+    bool trigOk = CubeTrigger(a);
     pos = ScanAppend(text, cap, pos, "3. trigger: call %s, cube busy now %d\r\n", trigOk ? "ok" : "THREW", CubeBusy(a));
     if (!trigOk)
     {
@@ -5413,7 +5441,7 @@ static bool AutoCorrodeTick(ULONGLONG now)
     }
     int64_t poll = 0;
     bool havePoll = ReadPollution(&poll);
-    if (!InvokeInt(a.jle, nullptr, nullptr, nullptr))
+    if (!CubeTrigger(a))
     {
         g_corrodeOff = true;
         AutoCorrodeStop("the cube trigger threw - auto corrode switched off");
