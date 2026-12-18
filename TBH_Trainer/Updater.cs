@@ -8,8 +8,12 @@ namespace TBH_Trainer;
 
 internal static class AppInfo
 {
-    /// <summary>Bump together with the GitHub release tag (v&lt;Version&gt;).</summary>
-    public const string Version = "3.2.0";
+    /// <summary>
+    /// Read from the assembly, i.e. &lt;Version&gt; in TBH_Trainer.csproj, so there is one place to
+    /// bump. v3.3.0 shipped with a hardcoded "3.2.0" here: it kept offering itself as an update.
+    /// </summary>
+    public static readonly string Version =
+        (typeof(AppInfo).Assembly.GetName().Version ?? new Version(0, 0, 0)).ToString(3);
 }
 
 /// <summary>
@@ -64,7 +68,8 @@ internal static class Updater
         }
 
         log($"Update available: {latest.Tag} (current v{AppInfo.Version}).");
-        string notes = latest.Notes.Length > 600 ? latest.Notes[..600] + " â€¦" : latest.Notes;
+        string notes = PlainText(latest.Notes);
+        if (notes.Length > 600) notes = notes[..600] + " …";
         if (MessageBox.Show(owner,
                 $"KEWI_TBH {latest.Tag} is available (you have v{AppInfo.Version}).\n\n{notes}\n\nDownload and install now?",
                 "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
@@ -73,7 +78,7 @@ internal static class Updater
         // TBHHook.dll stays loaded (and locked) inside the game after injection.
         if (Process.GetProcessesByName("TaskBarHero").Length > 0)
         {
-            MessageBox.Show(owner, "Close Taskbar Hero first â€” TBHHook.dll is locked while the game is running.\n" +
+            MessageBox.Show(owner, "Close Taskbar Hero first — TBHHook.dll is locked while the game is running.\n" +
                                    "Then reopen the trainer to install the update.",
                 "Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -81,9 +86,9 @@ internal static class Updater
 
         try
         {
-            log($"Downloading {latest.AssetName}â€¦");
+            log($"Downloading {latest.AssetName}…");
             string staging = await DownloadAndExtractAsync(latest);
-            log("Installing update â€” the trainer will restart.");
+            log("Installing update — the trainer will restart.");
             LaunchInstaller(staging);
             Application.Exit();
         }
@@ -97,6 +102,22 @@ internal static class Updater
     }
 
     // ---------------------------------------------------------------- GitHub API
+
+    /// <summary>Release notes are Markdown; a MessageBox shows them raw, so drop the markup.</summary>
+    private static string PlainText(string md)
+    {
+        var sb = new StringBuilder();
+        foreach (string raw in md.Replace("\r\n", "\n").Split('\n'))
+        {
+            string line = raw.TrimStart('#', ' ');
+            if (line.StartsWith("|---") || line.StartsWith("|:--")) continue;     // table rule rows
+            line = line.Replace("**", "").Replace("`", "");
+            // [text](url) -> text
+            line = System.Text.RegularExpressions.Regex.Replace(line, @"\[([^\]]*)\]\([^)]*\)", "$1");
+            sb.Append(line).Append('\n');
+        }
+        return sb.ToString().Trim();
+    }
 
     private static HttpClient CreateClient()
     {
