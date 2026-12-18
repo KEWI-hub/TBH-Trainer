@@ -553,7 +553,7 @@ internal sealed class MainForm : Form
         };
         _tips.SetToolTip(_chkAutoCorrode,
             "When boxes stop opening and the bag is still full after bag -> stash,"
-            + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2 only.");
+            + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2 and 1.4.0.");
         _chkAutoCorrode.CheckedChanged += (_, _) => ApplyCombatToggle(72, _chkAutoCorrode.Checked);
 
         _btnChestLog = MakeBtn("Chest log", 325, 56, 120);
@@ -1418,9 +1418,8 @@ internal sealed class MainForm : Form
     private void SetGameApiControlsEnabled(bool enabled)
     {
         _btnBagToStashNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
-        // The cube path is mapped for 1.3.2 only. 1.4.0 rebuilt the cube (and added the game's
-        // own auto corrosion), so the button and the switch stay off there.
-        bool cubeMapped = _buildProfile.BuildId == 10302;
+        // The cube path is mapped for 1.3.2 and 1.4.0 (1.4.0 tested on one lv80 item 2026-12-18).
+        bool cubeMapped = _buildProfile.BuildId == 10302 || _buildProfile.BuildId == 10400;
         _btnCorrodeNow.Enabled = enabled && cubeMapped && _buildProfile.SlotMoveRva > 0;
         _chkAutoCorrode.Enabled = enabled && cubeMapped;
         _btnSortStash.Enabled = enabled && _buildProfile.SlotMoveRva > 0;

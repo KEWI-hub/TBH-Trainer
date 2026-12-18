@@ -130,20 +130,25 @@ method จับด้วย signature ในคลาส แล้วแยก�
 | ค่าปนเปื้อน, นับการสุ่มกล่อง, ดูฮีโร่ตาย | mfr / mef, StageManager.kvx, Hero.ifm |
 | **กัดกร่อน (ปุ่ม + สวิตช์)** | **ปิดไว้บน 1.4.0** — Cube เปลี่ยนเกือบทั้งคลาส ยังไม่ได้แมปตัวกด/สถานะ cube |
 
-### ค้างไว้: กัดกร่อนบน 1.4.0 (2026-12-17)
+### กัดกร่อนบน 1.4.0 — ใช้ได้แล้ว (2026-12-18)
 
-ปุ่ม Corrode < lv90 now และสวิตช์ Auto corrode **ยังปิดอยู่บน 1.4.0** ต้องหาฟังก์ชันของ Cube อีก 4 ตัวก่อน: กดปุ่มกัดกร่อน,
-นับของใน Cube, เช็ก Cube กำลังทำงาน, อ่านสูตรปัจจุบัน (ที่เจอแล้ว: เลือกสูตร `zt.Cube.lhl`, ใส่ของ `zt.Cube.lkb`)
+ปุ่ม Corrode < lv90 now และสวิตช์ Auto corrode เปิดให้ใช้บน 1.4.0 แล้ว
 
-ทำแล้ว: hook คำสั่ง **74 = อ่านสถานะ Cube แบบอ่านอย่างเดียว** (static field ทั้งหมดของ Cube กับค่าปัจจุบัน, ไม่เรียกฟังก์ชันเกม)
-สั่งด้วย `tools\cube_probe.ps1` — build แล้วแต่**ยังไม่ได้วางลง TrainerBuild และยังไม่ได้รันในเกม**
+| หน้าที่ | 1.4.0 | ยืนยันจาก |
+|---|---|---|
+| นับของใน Cube | `zt.Cube.les()` 0xA6B0C0 | โค้ด: นับ CubeInData ที่ IsEmpty = false |
+| เลือกสูตร | `zt.Cube.lhl(ERecipeType)` 0xA70BF0 | |
+| ใส่ของ | `zt.Cube.lkb(ESlotType,int)` 0xA7A700 | EAddCubeResult เพิ่มค่า 24-29 ต่อท้าย |
+| กดกัดกร่อน | `zt.Cube.liv(bool)` 0xA75BB0 เรียกแบบ `liv(false)` | ตัวเดียวกับที่ระบบ auto corrosion ของเกมเรียก |
+| Cube ทำงานอยู่ | `zt.Cube.leo()` 0xA6ADD0 | ระบบ auto ของเกมรอจนเป็น false |
+| สูตรปัจจุบัน | static `bwlr` (zu), `zu.nlr()` 0xBE19F0 → ERecipeType (CORROSION = 9) | อ่านสด |
+| พร้อมกด | static `bool bwmj` | อ่านสด: false ตอนว่าง, true ตอนมีของ |
 
-ที่ต้องทำต่อ:
-1. ปิดเกม วาง `TBHHook.dll` ใหม่ เปิดเกม + trainer แล้ว Connect
-2. เปิด Cube เลือกสูตรกัดกร่อน ใส่ของ lv80 หนึ่งชิ้น (ไม่กดกัดกร่อน) → รัน `tools\cube_probe.ps1`
-3. เอาของออกให้ Cube ว่าง → รันอีกครั้ง เทียบสองรอบหา field สูตร / รายการของ (`List<CubeInData>`) / พร้อมกด
-   จากรูปแบบ 1.3.1→1.3.2 คาดว่า สูตร = `zu bwlr`, พร้อมกด = `bool bwmj`, ของใน Cube = `List<CubeInData> bwlp`
-4. ยืนยันแล้วค่อยทดสอบกัดกร่อน 1 ชิ้นที่ผู้ใช้เลือกเอง แล้วจึงเปิดปุ่ม/สวิตช์
+หาจาก hook คำสั่ง **74** (อ่าน static field ของ Cube อย่างเดียว, `tools\cube_probe.ps1`) สามรอบ: ว่าง / ใส่ของ lv80 / เอาออก
+แล้วเทียบกับโค้ดของ `RunAutoAlchemyAndCorrosionRoundAsync`
+
+ทดสอบ 2026-12-18 ด้วย `tools\corrosion_test.ps1 -Run -Slot 4 -Key 531171` (Uncommon lv80): เลือกสูตร → ใส่ของ Success →
+trigger → 1.5 วินาทีของถูกลบ, Cube ว่าง, ค่าปนเปื้อน 187 → 188
 
 god mode: `pw.igj` (damage override ของ health controller ฝั่ง monster/hero บางตัว) เปลี่ยน prologue เป็น
 `mov rax,rsp; mov [rax+8],rbx; mov [rax+10h],rdi; push rbp` — detour รับได้ทั้งแบบเก่าและแบบนี้ (12 byte, ไม่มี RIP-relative)

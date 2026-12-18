@@ -5179,8 +5179,8 @@ static void CorrosionWaitTick()
 }
 
 // ---------------------------------------------------------------------------------
-// Auto corrode (part of auto bag, game 1.3.2 only; tested by hand with command 70 on
-// 2026-11-20). Started by BagMoveTick only when the box opener could not open a box AND the
+// Auto corrode (part of auto bag, game 1.3.2 and 1.4.0; tested by hand with command 70 on
+// 2026-11-20 and, on 1.4.0, 2026-12-18). Started by BagMoveTick only when the box opener could not open a box AND the
 // bag run that followed moved nothing: what is left is gear below lv90, which auto bag never
 // moves, so boxes would stay stuck for good. Then it corrodes up to kCorrodeBatch of that gear,
 // one item at a time, lowest grade first (then lowest level), through the cube exactly like
