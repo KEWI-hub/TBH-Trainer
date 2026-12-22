@@ -1419,7 +1419,7 @@ internal sealed class MainForm : Form
     {
         _btnBagToStashNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
         // The cube path is mapped for 1.3.2 and 1.4.0 (1.4.0 tested on one lv80 item 2026-12-18).
-        bool cubeMapped = _buildProfile.BuildId == 10302 || _buildProfile.BuildId == 10400;
+        bool cubeMapped = _buildProfile.BuildId is 10302 or 10400 or 10402;
         _btnCorrodeNow.Enabled = enabled && cubeMapped && _buildProfile.SlotMoveRva > 0;
         _chkAutoCorrode.Enabled = enabled && cubeMapped;
         _btnSortStash.Enabled = enabled && _buildProfile.SlotMoveRva > 0;

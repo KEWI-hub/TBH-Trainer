@@ -4034,9 +4034,11 @@ static volatile LONG g_matPullDone = 0;
 //   decoy : wb.kbx 0x9CE420                   / wb.kcb 0xA11FB0              (11-14 calls)
 // 1.4.0 (class zt.xy): count mca 0xB37EB0 (5 calls), adder mbx 0xB37AE0 (6 calls), decoy mbw
 // 0xB37A50 (11 calls) - the same count/adder/decoy pattern as before.
+// 1.4.2 (zt.xy, names +2): count mcc 0x9788D0 (5 calls), adder mbz 0x978500 (the 0x240-byte
+// body, like mbx), decoy mby 0x978470 (0x90 bytes, like mbw).
 // Any other build gets 0, so FindMethodByRva finds nothing instead of whatever method happens
 // to sit at an old address.
-static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140)
+static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140, uintptr_t v142)
 {
     if (!g_shared) return 0;
     switch (g_shared->buildId)
@@ -4044,6 +4046,20 @@ static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140)
     case 10301: return v131;
     case 10302: return v132;
     case 10400: return v140;
+    case 10402: return v142;
+    default:    return 0;
+    }
+}
+
+// Per-build RVA for the 1.3.2+ features the trainer does not publish: 0 on any other build.
+static uintptr_t RvaByBuild(uintptr_t v132, uintptr_t v140, uintptr_t v142)
+{
+    if (!g_shared) return 0;
+    switch (g_shared->buildId)
+    {
+    case 10302: return v132;
+    case 10400: return v140;
+    case 10402: return v142;
     default:    return 0;
     }
 }
@@ -4053,7 +4069,7 @@ static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140)
 static int32_t MatStashCount()
 {
     static void* s_m = nullptr;
-    if (!s_m) { uintptr_t r = MatStashRva(0x9CECB0, 0xA12840, 0xB37EB0); if (r) s_m = FindMethodByRva(r, 0, nullptr); }
+    if (!s_m) { uintptr_t r = MatStashRva(0x9CECB0, 0xA12840, 0xB37EB0, 0x9788D0); if (r) s_m = FindMethodByRva(r, 0, nullptr); }
     if (!s_m) return -1;
     void* exc = nullptr;
     void* boxed = il2cpp_runtime_invoke(s_m, nullptr, nullptr, &exc);
@@ -4066,7 +4082,7 @@ static int32_t MatStashCount()
 static bool MatStashAdd(uint64_t uid, int32_t key, int32_t quantity, int32_t* result)
 {
     static void* s_m = nullptr;
-    if (!s_m) { uintptr_t r = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0); if (r) s_m = FindMethodByRva(r, 4, nullptr); }
+    if (!s_m) { uintptr_t r = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0, 0x978500); if (r) s_m = FindMethodByRva(r, 4, nullptr); }
     if (!s_m) return false;
     int32_t remaining = -1;
     void* args[4] = { &key, &uid, &quantity, &remaining };
@@ -4082,8 +4098,8 @@ static void RunMatStashAdd(int32_t stashIndex, int32_t which, int32_t srcType)
 {
     char* text = g_heroScan->text;
     const size_t cap = sizeof(g_heroScan->text);
-    const uintptr_t kAdderKbx = MatStashRva(0x9CE420, 0xA11FB0, 0xB37A50);   // decoy - 14 / 11 / 11 call sites
-    const uintptr_t kAdderKby = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0);   // real adder - 7 / 7 / 6 call sites
+    const uintptr_t kAdderKbx = MatStashRva(0x9CE420, 0xA11FB0, 0xB37A50, 0x978470);   // decoy - 14 / 11 / 11 / 5 call sites
+    const uintptr_t kAdderKby = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0, 0x978500);   // real adder - 7 / 7 / 6 / 2 call sites
     uintptr_t rva = which == 2 ? kAdderKby : kAdderKbx;
 
     size_t pos = ScanAppend(text, cap, 0,
@@ -4672,9 +4688,13 @@ static bool ResolveCubeApi(CubeApi* a, char* err, size_t errCap)
         m = { 0x962760, 0x964E80, 0x96D000, 0x968460, 0x973580, 0xA86A40, "bikk", "bilc", 0 };
     else if (build == 10400)
         m = { 0xA6B0C0, 0xA70BF0, 0xA7A700, 0xA75BB0, 0xA6ADD0, 0xBE19F0, "bwlr", "bwmj", 1 };
+    else if (build == 10402)
+        // 1.4.2: the same methods one letter on (let, lhm, lkc, liw, lep), zu.nlt; the two
+        // statics keep their offsets (0x1D8 zu, 0x2C9 bool) under new names.
+        m = { 0x8F8DA0, 0x8FE8D0, 0x9083E0, 0x903890, 0x8F8AB0, 0x9ACCE0, "bwmq", "bwni", 1 };
     else
     {
-        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2 and 1.4.0 (this build id %d)", build);
+        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2, 1.4.0 and 1.4.2 (this build id %d)", build);
         return false;
     }
     s.triggerTakesBool = m.triggerArgs == 1;
@@ -4875,10 +4895,8 @@ static void RunCubeProbe()
     char* text = g_heroScan->text;
     const size_t cap = sizeof(g_heroScan->text) - 64;
     size_t pos = ScanAppend(text, cap, 0, "=== Cube probe (read only) ===\r\n");
-    uintptr_t rva = 0;
     int32_t build = g_shared ? g_shared->buildId : 0;
-    if (build == 10302) rva = 0x96D000;
-    else if (build == 10400) rva = 0xA7A700;
+    uintptr_t rva = RvaByBuild(0x96D000, 0xA7A700, 0x9083E0);
     void* cls = nullptr;
     if (rva) FindMethodByRva(rva, 2, &cls);
     if (!cls)
@@ -5499,12 +5517,13 @@ static void SortStashTabs()
     // 1.4.0: zt.Stash.nhf() 0xBD0FF0 (only calls nhg(int), the tab sort the stash UI calls
     // twice) and zt.xl.lsv() 0xAFA200, one of three clones (lsv/iyb/buf) whose calls mirror
     // nhg's, with no direct callers - the same delegate-reached shape as bfv on 1.3.2.
-    if (!s_tried && g_shared && (g_shared->buildId == 10302 || g_shared->buildId == 10400))
+    // 1.4.2: zt.Stash.nhh 0x9A4020 (+2 letters, 0 calls as before) and zt.xl.lsw 0x93BAD0
+    // (zt.xl moved every name +1: lub->luc, lsb->lsc, ltg->lth).
+    if (!s_tried && g_shared && RvaByBuild(1, 1, 1))
     {
         s_tried = true;
-        bool v140 = g_shared->buildId == 10400;
-        s_sortAll = FindMethodByRva(v140 ? 0xBD0FF0 : 0xA792C0, 0, nullptr);
-        s_sortBag = FindMethodByRva(v140 ? 0xAFA200 : 0x9A9B70, 0, nullptr);
+        s_sortAll = FindMethodByRva(RvaByBuild(0xA792C0, 0xBD0FF0, 0x9A4020), 0, nullptr);
+        s_sortBag = FindMethodByRva(RvaByBuild(0x9A9B70, 0xAFA200, 0x93BAD0), 0, nullptr);
     }
     void* exc = nullptr;
     if (s_sortAll)
@@ -6091,15 +6110,14 @@ static bool ResolvePollution()
 {
     if (g_pollState != 0) return g_pollState == 1;
     if (!g_shared || g_shared->buildId == 0) return false;            // build not published yet
-    if (g_shared->buildId != 10302 && g_shared->buildId != 10400) { g_pollState = -1; return false; }
+    if (!RvaByBuild(1, 1, 1)) { g_pollState = -1; return false; }
     // The two classes are found through methods of theirs; the methods are never called.
     // 1.4.0: PlaguelandsController.mfr / Plaguelands.mef; both classes keep the 1.3.x layout
-    // (controller +0x20 -> zt.yf with the ObscuredLong at +0x10).
-    bool v140 = g_shared->buildId == 10400;
+    // (controller +0x20 -> zt.yf with the ObscuredLong at +0x10). 1.4.2: mft / meh, same layout.
     void* ctrlClass = nullptr;
     void* plClass = nullptr;
-    FindMethodByRva(v140 ? 0xB25F00 : 0xA01990, 1, &ctrlClass);       // PlaguelandsController.kgs
-    FindMethodByRva(v140 ? 0xB27080 : 0xA02D30, 1, &plClass);         // Plaguelands.kfk
+    FindMethodByRva(RvaByBuild(0xA01990, 0xB25F00, 0x953580), 1, &ctrlClass);   // PlaguelandsController
+    FindMethodByRva(RvaByBuild(0xA02D30, 0xB27080, 0x954700), 1, &plClass);     // Plaguelands
     if (plClass && ctrlClass && il2cpp_class_get_name)
     {
         const char* ctrlName = il2cpp_class_get_name(ctrlClass);
@@ -6271,12 +6289,12 @@ static size_t AppendDropStats(char* text, size_t cap, size_t pos)
     }
     else
         pos = ScanAppend(text, cap, pos, "  contamination: %s\r\n",
-            g_pollState == -1 ? "reader needs game build 1.3.2 or 1.4.0"
+            g_pollState == -1 ? "reader needs game build 1.3.2, 1.4.0 or 1.4.2"
           : g_pollState == -2 ? "Plaguelands controller not found"
           :                     "not read yet");
     if (g_dropRollTapState != 1)
         pos = ScanAppend(text, cap, pos, "  (stage-boss counter not installed: %s)\r\n",
-            g_dropRollTapState == -1 ? "it needs game build 1.3.2 or 1.4.0"
+            g_dropRollTapState == -1 ? "it needs game build 1.3.2, 1.4.0 or 1.4.2"
           : g_dropRollTapState == -2 ? "the roll function's prologue did not match"
           :                            "waiting for the trainer to publish the game build");
     if (!g_oneHitKill)
@@ -6614,11 +6632,12 @@ static bool InstallDropRollTap()
     // than give up on the first frame - that is exactly how the first version never installed.
     if (!g_shared || g_shared->buildId == 0) return false;
     // RVA measured on 1.3.2; on 1.4.0 the same method is StageManager.kvx 0xA3C300
-    if (g_shared->buildId != 10302 && g_shared->buildId != 10400) { g_dropRollTapState = -1; return false; }
+    // 1.4.2: StageManager.kvy 0x8CA3C0, same prologue
+    if (!RvaByBuild(1, 1, 1)) { g_dropRollTapState = -1; return false; }
     // mov [rsp+8],rbx; mov [rsp+10h],rbp - two whole instructions, nothing RIP-relative
     static const uint8_t kProl[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
     uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) +
-                      (g_shared->buildId == 10400 ? 0xA3C300 : 0x932FF0);
+                      RvaByBuild(0x932FF0, 0xA3C300, 0x8CA3C0);
     bool on = InstallDetourAt(target, kProl, sizeof(kProl),
                               reinterpret_cast<void*>(&HookedDropRoll),
                               reinterpret_cast<void**>(&g_origDropRoll));
@@ -6686,11 +6705,12 @@ static bool InstallHeroDeathTap()
     if (g_heroDeathTapState != 0) return g_heroDeathTapState == 1;
     if (!g_shared || g_shared->buildId == 0) return false;
     // 1.4.0: Hero.ifm 0x11FE980, the only override bool (Unit) on Hero, same prologue
-    if (g_shared->buildId != 10302 && g_shared->buildId != 10400) { g_heroDeathTapState = -1; return false; }
+    // 1.4.2: Hero.ifm 0xD70F20, same prologue
+    if (!RvaByBuild(1, 1, 1)) { g_heroDeathTapState = -1; return false; }
     // mov [rsp+20h],rbx; push rsi; sub rsp,30h - whole instructions, nothing RIP-relative
     static const uint8_t kProl[10] = { 0x48, 0x89, 0x5C, 0x24, 0x20, 0x56, 0x48, 0x83, 0xEC, 0x30 };
     uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) +
-                      (g_shared->buildId == 10400 ? 0x11FE980 : 0xE19EF0);
+                      RvaByBuild(0xE19EF0, 0x11FE980, 0xD70F20);
     bool on = InstallDetourAt(target, kProl, sizeof(kProl),
                               reinterpret_cast<void*>(&HookedHeroDie),
                               reinterpret_cast<void**>(&g_origHeroDie));
@@ -6702,7 +6722,7 @@ static size_t AppendHeroDeaths(char* text, size_t cap, size_t pos)
 {
     if (g_heroDeathTapState != 1)
         return ScanAppend(text, cap, pos, "hero deaths: watcher not installed (%s)\r\n",
-            g_heroDeathTapState == -1 ? "needs game build 1.3.2 or 1.4.0"
+            g_heroDeathTapState == -1 ? "needs game build 1.3.2, 1.4.0 or 1.4.2"
           : g_heroDeathTapState == -2 ? "prologue did not match" : "waiting for the build");
     LONG total = g_heroDeaths;
     pos = ScanAppend(text, cap, pos, "hero deaths: %ld\r\n", total);
@@ -6731,14 +6751,18 @@ static bool InstallDamageDetour(int32_t rva, void* replacement, HeroDamageFn* or
     // "mov [rsp+8],rbx; push rdi; sub rsp,50h" - or, for the monster/hero override pw.igj on
     // 1.4.0, "mov rax,rsp; mov [rax+8],rbx; mov [rax+10h],rdi; push rbp". Both are whole
     // instructions with nothing RIP-relative; refuse to patch anything else.
+    // 1.4.2's qa.igj is A with a smaller frame: "mov [rsp+8],rbx; push rdi; sub rsp,40h" (C).
     static const uint8_t kPrologueA[10] =
         { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x50 };
     static const uint8_t kPrologueB[12] =
         { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x78, 0x10, 0x55 };
+    static const uint8_t kPrologueC[10] =
+        { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x40 };
     const uint8_t* kPrologue = nullptr;
     size_t prologueLen = 0;
     if (memcmp(target, kPrologueA, sizeof(kPrologueA)) == 0) { kPrologue = kPrologueA; prologueLen = sizeof(kPrologueA); }
     else if (memcmp(target, kPrologueB, sizeof(kPrologueB)) == 0) { kPrologue = kPrologueB; prologueLen = sizeof(kPrologueB); }
+    else if (memcmp(target, kPrologueC, sizeof(kPrologueC)) == 0) { kPrologue = kPrologueC; prologueLen = sizeof(kPrologueC); }
     else return false;
     if ((reinterpret_cast<uintptr_t>(target) & 7) != 0) return false;
 

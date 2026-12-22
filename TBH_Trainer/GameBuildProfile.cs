@@ -550,7 +550,55 @@ internal sealed class GameBuildProfile
         HeroStatsVerified = true,
     };
 
-    public static IReadOnlyList<GameBuildProfile> All { get; } = [V140, V132, V131, V130, V128, V127, V126, V124, V1009, V1008];
+    /// <summary>
+    /// Taskbar Hero 1.4.2 (Steam build 27565965, Version.txt "1.4.2", 2026-12-21). Mapped from
+    /// 1.4.0 by class shape + method signature + E8 call counts; most names moved by one or two
+    /// letters (lyx -> lyz, kej -> kek, who -> wik). il2cpp section file offset = RVA - 0x1800
+    /// (was 0x1600). Unit, qa, PlaguelandsController, ItemInfoData and CubeInData keep every
+    /// field at the same offset; every enum the trainer reads is unchanged.
+    /// </summary>
+    public static GameBuildProfile V142 { get; } = new()
+    {
+        VersionLabel = "1.4.2",
+        BuildId = 10402,
+        // Prologues identical to 1.4.0, read from the 1.4.2 GameAssembly.dll.
+        ActkTargets =
+        [
+            ("ObscuredCheatingDetector.Check",       0x750830, 0x74F030, [0x41, 0x56, 0x48, 0x83, 0xEC, 0x20]),   // bofe()
+            ("ObscuredCheatingDetector.Compare",     0x7509C0, 0x74F1C0, [0x48, 0x89, 0x5C, 0x24, 0x10, 0x48]),   // boff(ekt, object, object)
+            ("ObscuredCheatingDetector.CompareExt",  0x750AA0, 0x74F2A0, [0x48, 0x89, 0x5C, 0x24, 0x10, 0x48]),   // bofg(ekt, bool, object, object)
+            ("InjectionDetector.Check",              0x74FE30, 0x74E630, [0x40, 0x53, 0x48, 0x83, 0xEC, 0x20]),   // boej() override stub
+            ("SpeedHackDetector.Update",             0x764F50, 0x763750, [0x40, 0x56, 0x48, 0x83, 0xEC, 0x70]),
+            ("SpeedHackDetector.OnApplicationPause", 0x764EC0, 0x7636C0, [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57]),
+        ],
+        HpStatic = 0,
+        HpOffsets = [],
+        AtkStatic = 0,
+        AtkOffsets = [],
+        StashInsertRva = 0,
+        StashSlotRva = 0,
+        StashInitRva = 0,
+        StashSaveDataCtor = 0,
+        ItemAddRva = 0x94A040,       // zt.xr.lyz(int, ulong, EItemGetSourceType, int, bool), the only one of its shape
+        ItemInfoRva = 0x94B9E0,      // zt.xr.lzk(int) -> ItemInfoData
+        SlotUidRva = 0x8B17A0,       // tc.kek(ESlotType, int) -> ulong, the only one of its shape
+        StashCacheRva = 0x9A4C20,    // zt.Stash.nhj(int) -> StashCache, the only one of its shape
+        BoxCountRva = 0x93FDB0,      // zt.xl.luc(EBoxType, EContentType), 52 calls (most of the four, +1 letter)
+        MonsterDieRva = 0xD75170,    // Monster.ifm(Unit) -> bool
+        MonsterDamageRva = 0xD840D0, // pw.igj(float, Unit) - prologue B, as on 1.4.0
+        MaxHpOffset = 0x50,          // qa unchanged
+        SlotMoveRva = 0x8A9CE0,      // tc.kcy(MoveRequest, Action<MoveResult>), the only one of its shape
+        AccStatusGetRva = 0xC70780,  // AccountStatus.wik(EAccountStatus) -> int
+        AccStatusSetRva = 0xC70810,  // AccountStatus.wil(EAccountStatus, int) - wil 3 calls vs wim 1, as whp/whq
+        MatStashDlcRva = 0x9780E0,   // zt.xy.mbw() -> bool, 10 calls
+        HeroDamageRva = 0xF11950,    // qa.igj(float, Unit)
+        StashNamespace = "zt",
+        GameApiVerified = true,
+        ItemScanSupported = false,
+        HeroStatsVerified = true,
+    };
+
+    public static IReadOnlyList<GameBuildProfile> All { get; } = [V142, V140, V132, V131, V130, V128, V127, V126, V124, V1009, V1008];
 
     public static GameBuildProfile? Detect(GameMemory mem)
     {
