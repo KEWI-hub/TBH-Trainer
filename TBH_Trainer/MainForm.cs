@@ -553,7 +553,7 @@ internal sealed class MainForm : Form
         };
         _tips.SetToolTip(_chkAutoCorrode,
             "When boxes stop opening and the bag is still full after bag -> stash,"
-            + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2 and 1.4.0.");
+            + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2, 1.4.0 and 1.4.2.");
         _chkAutoCorrode.CheckedChanged += (_, _) => ApplyCombatToggle(72, _chkAutoCorrode.Checked);
 
         _btnChestLog = MakeBtn("Chest log", 325, 56, 120);
@@ -820,9 +820,9 @@ internal sealed class MainForm : Form
         // is drawn when it fits and the short one otherwise, rather than being cut off mid-word
         // the way the full build list was.
         int room = KofiLeft - tx - 10;
-        string tag = $"Taskbar Hero 1.00.08–1.00.09, 1.2.4–1.4.0   •   ACTk + Speed + Hero + Stash";
+        string tag = $"Taskbar Hero 1.00.08–1.00.09, 1.2.4–1.4.2   •   ACTk + Speed + Hero + Stash";
         if (g.MeasureString(tag, tagFont).Width > room)
-            tag = "Taskbar Hero 1.00.08–1.4.0   •   ACTk + Speed + Hero + Stash";
+            tag = "Taskbar Hero 1.00.08–1.4.2   •   ACTk + Speed + Hero + Stash";
         if (g.MeasureString(tag, tagFont).Width > room)
             tag = "ACTk + Speed + Hero + Stash";
         using (var tg = new SolidBrush(TextDim))
@@ -1418,7 +1418,7 @@ internal sealed class MainForm : Form
     private void SetGameApiControlsEnabled(bool enabled)
     {
         _btnBagToStashNow.Enabled = enabled && _buildProfile.SlotMoveRva > 0;
-        // The cube path is mapped for 1.3.2 and 1.4.0 (1.4.0 tested on one lv80 item 2026-12-18).
+        // The cube path is mapped for 1.3.2, 1.4.0 (tested on one lv80 item 2026-12-18) and 1.4.2 (dry run only).
         bool cubeMapped = _buildProfile.BuildId is 10302 or 10400 or 10402;
         _btnCorrodeNow.Enabled = enabled && cubeMapped && _buildProfile.SlotMoveRva > 0;
         _chkAutoCorrode.Enabled = enabled && cubeMapped;
