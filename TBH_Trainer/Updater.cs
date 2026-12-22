@@ -87,7 +87,13 @@ internal static class Updater
         try
         {
             log($"Downloading {latest.AssetName}…");
-            string staging = await DownloadAndExtractAsync(latest);
+            string staging = "";
+            if (!UpdateProgressForm.Run(owner, latest.Tag, async (progress, cancel) =>
+                    staging = await DownloadAndExtractAsync(latest, progress, cancel)))
+            {
+                log("Update cancelled.");
+                return;
+            }
             log("Installing update — the trainer will restart.");
             LaunchInstaller(staging);
             Application.Exit();
@@ -152,7 +158,8 @@ internal static class Updater
         return null; // release without a zip: nothing to install
     }
 
-    private static async Task<string> DownloadAndExtractAsync(Release release)
+    private static async Task<string> DownloadAndExtractAsync(
+        Release release, IProgress<UpdateProgress> progress, CancellationToken cancel)
     {
         string staging = Path.Combine(Path.GetTempPath(), "TBHTrainerUpdate");
         TryDelete(staging);
@@ -163,19 +170,40 @@ internal static class Updater
         using (var req = new HttpRequestMessage(HttpMethod.Get, release.AssetApiUrl))
         {
             req.Headers.Accept.ParseAdd("application/octet-stream");
-            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancel);
             resp.EnsureSuccessStatusCode();
             await using var file = File.Create(zipPath);
-            await resp.Content.CopyToAsync(file);
+            await using var body = await resp.Content.ReadAsStreamAsync(cancel);
+
+            string stage = $"Downloading {release.AssetName}";
+            long? total = resp.Content.Headers.ContentLength;
+            long done = 0;
+            var sinceReport = Stopwatch.StartNew();
+            var buffer = new byte[128 * 1024];
+            int read;
+            while ((read = await body.ReadAsync(buffer, cancel)) > 0)
+            {
+                await file.WriteAsync(buffer.AsMemory(0, read), cancel);
+                done += read;
+                if (sinceReport.ElapsedMilliseconds < 60) continue;   // ~16 repaints a second is plenty
+                progress.Report(new UpdateProgress(stage, done, total));
+                sinceReport.Restart();
+            }
+            progress.Report(new UpdateProgress(stage, done, total));
         }
 
         string extracted = Path.Combine(staging, "files");
-        ZipFile.ExtractToDirectory(zipPath, extracted);
+        progress.Report(new UpdateProgress("Unpacking…", 0, null));
+        await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, extracted), cancel);
+        cancel.ThrowIfCancellationRequested();
         // Not matched by name: the trainer's exe was renamed once already (TBH Trainer -> KEWI_TBH)
         // and a hardcoded name here is what makes a rename break the update path for everyone
         // still on the old build. Any single exe in the zip is the trainer.
         if (Directory.GetFiles(extracted, "*.exe").Length == 0)
             throw new InvalidDataException("the release zip does not contain a trainer exe");
+        // The box closes next and the trainer restarts a few seconds later; say so first.
+        progress.Report(new UpdateProgress("Installing — the trainer will restart by itself", 1, 1));
+        await Task.Delay(1200, cancel);
         return extracted;
     }
 
