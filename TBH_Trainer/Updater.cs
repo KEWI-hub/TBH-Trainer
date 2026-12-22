@@ -221,14 +221,26 @@ internal static class Updater
             : Environment.ProcessPath ?? Path.Combine(target, "KEWI_TBH.exe");
         string script = Path.Combine(Path.GetTempPath(), "TBHTrainerUpdate.cmd");
         int pid = Environment.ProcessId;
+        // A literal % in a path has to be doubled inside a batch file.
+        static string Q(string path) => "\"" + path.Replace("%", "%%") + "\"";
+        // UTF-8 with chcp, because the install folder can have Thai (or any non-ASCII) letters.
+        // The copy is retried: antivirus or a slow exit can hold the exe for a moment after the
+        // process is gone. Whatever happens, the trainer is started again at the end.
         File.WriteAllText(script,
             "@echo off\r\n" +
+            "chcp 65001 >nul\r\n" +
+            "set \"SYS=%SystemRoot%\\System32\"\r\n" +
+            "set TRIES=0\r\n" +
             ":wait\r\n" +
-            $"tasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n" +
-            $"xcopy /Y /Q \"{extracted}\\*\" \"{target}\\\" >nul\r\n" +
-            $"start \"\" \"{exe}\"\r\n" +
-            $"rmdir /S /Q \"{Path.GetDirectoryName(extracted)}\"\r\n" +
-            "del \"%~f0\"\r\n", Encoding.ASCII);
+            $"\"%SYS%\\tasklist.exe\" /FI \"PID eq {pid}\" | \"%SYS%\\find.exe\" \"{pid}\" >nul && (\"%SYS%\\ping.exe\" -n 2 127.0.0.1 >nul & goto wait)\r\n" +
+            ":copy\r\n" +
+            $"\"%SYS%\\xcopy.exe\" /Y /Q {Q(extracted + "\\*")} {Q(target + "\\")} >nul && goto start\r\n" +
+            "set /a TRIES+=1\r\n" +
+            "if %TRIES% LSS 10 (\"%SYS%\\ping.exe\" -n 2 127.0.0.1 >nul & goto copy)\r\n" +
+            ":start\r\n" +
+            $"start \"\" /D {Q(target)} {Q(exe)}\r\n" +
+            $"rmdir /S /Q {Q(Path.GetDirectoryName(extracted)!)}\r\n" +
+            "del \"%~f0\"\r\n", new UTF8Encoding(false));
 
         Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"")
         {
