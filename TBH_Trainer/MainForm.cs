@@ -6,7 +6,7 @@ using System.Text;
 
 namespace TBH_Trainer;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly GameMemory _mem = new();
     private AntiCheatPatcher? _patcher;
@@ -165,6 +165,8 @@ internal sealed class MainForm : Form
             await Updater.CheckAsync(this, Log, interactive: false);
             if (_startupDllPath != null)
                 WarnIfUnsupportedBuild(_startupDiskBuild, _startupDllPath);
+
+            StartAutoConnect();
 
             // Startup allocates far more than the trainer needs to sit idle; give it back once.
             var settle = new System.Windows.Forms.Timer { Interval = 60_000 };
@@ -436,7 +438,7 @@ internal sealed class MainForm : Form
         int y = 8;
 
         // === 1. Connect ===
-        var grp1 = MakeGroup(page, "1. Connect to Game", ref y, 74);
+        var grp1 = MakeGroup(page, "1. Connect to Game", ref y, 100);
         _btnAttach = MakeBtn("Connect", 15, 22, 110);
         _btnAttach.Click += OnAttach;
         var btnLaunch = MakeBtn("Launch Game", 132, 22, 110);
@@ -449,7 +451,16 @@ internal sealed class MainForm : Form
             ForeColor = Color.FromArgb(255, 200, 50), Location = new Point(15, 52), AutoSize = true,
             Font = new Font("Segoe UI", 8.5f)
         };
-        grp1.Controls.AddRange(new Control[] { _btnAttach, btnLaunch, _lblStatus, lblCloseNote });
+        _chkAutoConnect = new HudCheckBox
+        {
+            Text = "Auto connect when the game is running", Location = new Point(15, 74), AutoSize = true,
+            ForeColor = TextMain, Checked = _settings.AutoConnect
+        };
+        _tips.SetToolTip(_chkAutoConnect,
+            "Connects about 25 seconds after the game starts, and again when the game is restarted."
+            + "\r\nPress Disconnect to stay disconnected until the next game start.");
+        _chkAutoConnect.CheckedChanged += (_, _) => { _autoSkipPid = -1; SaveSettings(); };
+        grp1.Controls.AddRange(new Control[] { _btnAttach, btnLaunch, _lblStatus, lblCloseNote, _chkAutoConnect });
 
         // === 2. Anti-Cheat Bypass ===
         var grp2 = MakeGroup(page, "2. Anti-Cheat Bypass (ACTk)", ref y, 55);
@@ -497,7 +508,7 @@ internal sealed class MainForm : Form
 
         // === 4. Boxes & Stash (TBHHook + il2cpp) ===
         // "&&" because a lone & in a GroupBox caption is read as a keyboard mnemonic and eaten.
-        _grpBoxes = MakeGroup(page, "4. Boxes && Stash", ref y, 125);
+        _grpBoxes = MakeGroup(page, "4. Boxes && Stash", ref y, 151);
         var grp6 = _grpBoxes;
 
         // Opens stage boxes one at a time: box found -> wait 2s -> open -> 2s -> next.
@@ -556,6 +567,18 @@ internal sealed class MainForm : Form
             + "\r\ncorrode 10 gear items of level 1-89 (lowest grade first). Game 1.3.2, 1.4.0 and 1.4.2.");
         _chkAutoCorrode.CheckedChanged += (_, _) => ApplyCombatToggle(72, _chkAutoCorrode.Checked);
 
+        // Off by default for the same reason.
+        _chkConnectClean = new HudCheckBox
+        {
+            Text = "On connect: empty bag, then corrode gear < lv90", Location = new Point(15, 118), AutoSize = true,
+            ForeColor = TextMain, Checked = _settings.EmptyBagThenCorrodeOnConnect
+        };
+        _tips.SetToolTip(_chkConnectClean,
+            "Runs once after every Connect: Empty bag now, then Corrode < lv90 now, then turns Auto corrode on."
+            + "\r\nDeletes that gear for good, any grade. Relics and lv90+ are never touched."
+            + "\r\nNothing is corroded when the bag could not be emptied.");
+        _chkConnectClean.CheckedChanged += (_, _) => SaveSettings();
+
         _btnChestLog = MakeBtn("Chest log", 325, 56, 120);
         _btnChestLog.Enabled = false;
         _btnChestLog.Visible = false;   // debug only - still built, and still reachable from the debug channel
@@ -586,7 +609,7 @@ internal sealed class MainForm : Form
         _btnMetaDump.Visible = false;   // debug only - still built, and still reachable from the debug channel
         _btnMetaDump.Click += (_, _) => OnMetadataDump();
 
-        grp6.Controls.AddRange(new Control[] { _chkAutoOpenBoxes, _chkBagToStash, _btnBagToStashNow, _btnCorrodeNow, _btnSortStash, _chkAutoCorrode, _btnChestLog, _btnStashList, _btnSlotProbe, _btnMatMoveTest, _btnMetaDump });
+        grp6.Controls.AddRange(new Control[] { _chkAutoOpenBoxes, _chkBagToStash, _btnBagToStashNow, _btnCorrodeNow, _btnSortStash, _chkAutoCorrode, _chkConnectClean, _btnChestLog, _btnStashList, _btnSlotProbe, _btnMatMoveTest, _btnMetaDump });
 
         LayoutSpeedGroup();   // starts unticked, so the speed box starts collapsed
     }
@@ -1156,6 +1179,9 @@ internal sealed class MainForm : Form
     {
         if (_mem.IsAttached)
         {
+            StopConnectClean();
+            _corrodeWatch?.Stop();
+            _autoSkipPid = _pid;     // stay disconnected from this game until it is restarted
             _bridge.SetSpeed(false, 1.0f);
             _bridge.Pause();
             Thread.Sleep(150);   // let the hook finish its current step before we let go
@@ -1242,7 +1268,9 @@ internal sealed class MainForm : Form
             _btnMetaDump.Enabled = true;
             SetGameApiControlsEnabled(GameApiAllowed);
             Log($"Connected: PID {_pid}, game build {(_buildDetected ? _buildProfile.VersionLabel : "unknown")}.");
+            _autoSetupTries = 0;
             AutoSetupAfterConnect();
+            StartConnectClean();
         }
         else
         {
@@ -1268,7 +1296,9 @@ internal sealed class MainForm : Form
             {
                 UseShellExecute = true,
             });
-            Log("Launching Taskbar Hero through Steam… press Connect once you are in the game.");
+            Log(_chkAutoConnect.Checked
+                ? "Launching Taskbar Hero through Steam… the trainer connects by itself once it has loaded."
+                : "Launching Taskbar Hero through Steam… press Connect once you are in the game.");
         }
         catch (Exception ex)
         {
@@ -1536,15 +1566,16 @@ internal sealed class MainForm : Form
     /// Material Stash tab when owned, gear only at level 90+, everything else to the first free
     /// stash slot; the toggle keeps its own state.
     /// </summary>
-    private void OnBagToStashNow()
+    /// <returns>True when the hook ran it. It may still have left items, e.g. when the stash is full.</returns>
+    private bool OnBagToStashNow()
     {
-        if (!EnsureGameApiAllowed("Bag to stash")) return;
-        if (!EnsureSpeedReady()) return;
+        if (!EnsureGameApiAllowed("Bag to stash")) return false;
+        if (!EnsureSpeedReady()) return false;
         _heroScanBridge ??= new HeroScanBridge();
         if (!_heroScanBridge.TryConnect(3000))
         {
             Log("ERROR: hook channel missing - restart the game with the newest TBHHook.dll.");
-            return;
+            return false;
         }
         _btnBagToStashNow.Enabled = false;
         try
@@ -1553,6 +1584,7 @@ internal sealed class MainForm : Form
             string? result = _heroScanBridge.WriteValue(33, 0, 2f, timeoutMs: 70000);
             Log(result?.Trim() ?? "ERROR: bag to stash timed out.");
             RunInventoryScan(title: null);
+            return result != null && result.TrimStart().StartsWith("OK:", StringComparison.Ordinal);
         }
         finally
         {

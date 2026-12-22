@@ -110,6 +110,14 @@ TrainerBuild\       ไฟล์ที่ใช้งานจริง (ไม�
 
 lock ทำงานอยู่ใน hook ที่อยู่ในเกม และผูกกับ**ช่อง** hero ไม่ใช่ตัวละคร จัดทัพใหม่ก็ยังอมตะ ตั้งแต่ v1.4.3 **กด Disconnect หรือปิด trainer แล้ว hook จะหยุดทุกอย่าง** (คืน speed ปกติ) จนกว่าจะ Connect ใหม่
 
+## Auto connect และงานหลัง Connect (2026-12-22, ยังไม่ออก release)
+
+- **Auto connect when the game is running** (เปิดเป็นค่าเริ่มต้น): connect เองราว 25 วินาทีหลังเกมเริ่ม และ connect ใหม่เมื่อเปิดเกมใหม่
+  ทำเฉพาะ build ที่รองรับ เริ่มหลังเช็คอัปเดตเสร็จ และถ้ากด Disconnect จะไม่ต่อกลับจนกว่าจะเปิดเกมใหม่
+- **On connect: empty bag, then corrode gear < lv90** (ปิดเป็นค่าเริ่มต้น เพราะลบของถาวร): รอฮีโร่ลงสนาม → Empty bag → Corrode < lv90 → เปิด Auto corrode
+  ถ้า Empty bag ไม่สำเร็จจะไม่กัดกร่อน
+- ค่าสองช่องนี้เก็บใน `KEWI_TBH.settings.json` ข้าง exe
+
 ## รองรับเกม 1.4.2 (2026-12-22, v3.4.0)
 
 เกม 1.4.2 (Steam build 27565965, BuildId 10402, profile `V142`) ชื่อ class/method เลื่อนไป 1-2 ตัวอักษรจาก 1.4.0
