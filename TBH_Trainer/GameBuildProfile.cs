@@ -10,6 +10,13 @@ internal sealed class GameBuildProfile
 
     public required (string Name, int Rva, int DiskOffset, byte[] Signature)[] ActkTargets { get; init; }
 
+    /// <summary>
+    /// First bytes of one game method at this build's RVA. Needed when two builds share every
+    /// ACTk RVA (1.4.2 and 1.4.3): without it the older profile matches the newer game and the
+    /// trainer calls stale addresses. Null = ACTk alone identifies the build.
+    /// </summary>
+    public (int Rva, byte[] Bytes)? BuildProbe { get; init; }
+
     public required long HpStatic { get; init; }
     public required long[] HpOffsets { get; init; }
     public required long AtkStatic { get; init; }
@@ -561,6 +568,7 @@ internal sealed class GameBuildProfile
     {
         VersionLabel = "1.4.2",
         BuildId = 10402,
+        BuildProbe = (0x94A040, [0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x57, 0x41, 0x55, 0x41, 0x56, 0x41]),   // zt.xr.lyz prologue
         // Prologues identical to 1.4.0, read from the 1.4.2 GameAssembly.dll.
         ActkTargets =
         [
@@ -598,7 +606,55 @@ internal sealed class GameBuildProfile
         HeroStatsVerified = true,
     };
 
-    public static IReadOnlyList<GameBuildProfile> All { get; } = [V142, V140, V132, V131, V130, V128, V127, V126, V124, V1009, V1008];
+    /// <summary>
+    /// Taskbar Hero 1.4.3 (Steam build 27620430, Version.txt "1.4.3", 2026-12-23). A small patch:
+    /// every method kept its 1.4.2 name, body length and call count, and every field and enum
+    /// the trainer reads is unchanged. il2cpp section file offset = RVA - 0x1400 (was 0x1800).
+    /// The six ACTk RVAs did not move, so only BuildProbe tells this build from 1.4.2.
+    /// </summary>
+    public static GameBuildProfile V143 { get; } = new()
+    {
+        VersionLabel = "1.4.3",
+        BuildId = 10403,
+        BuildProbe = (0x94ADD0, [0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x57, 0x41, 0x55, 0x41, 0x56, 0x41]),   // zt.xr.lyz prologue
+        // Prologues and RVAs identical to 1.4.2; only the file offset moved.
+        ActkTargets =
+        [
+            ("ObscuredCheatingDetector.Check",       0x750830, 0x74F430, [0x41, 0x56, 0x48, 0x83, 0xEC, 0x20]),   // bofe()
+            ("ObscuredCheatingDetector.Compare",     0x7509C0, 0x74F5C0, [0x48, 0x89, 0x5C, 0x24, 0x10, 0x48]),   // boff(ekt, object, object)
+            ("ObscuredCheatingDetector.CompareExt",  0x750AA0, 0x74F6A0, [0x48, 0x89, 0x5C, 0x24, 0x10, 0x48]),   // bofg(ekt, bool, object, object)
+            ("InjectionDetector.Check",              0x74FE30, 0x74EA30, [0x40, 0x53, 0x48, 0x83, 0xEC, 0x20]),   // boej() override stub
+            ("SpeedHackDetector.Update",             0x764F50, 0x763B50, [0x40, 0x56, 0x48, 0x83, 0xEC, 0x70]),
+            ("SpeedHackDetector.OnApplicationPause", 0x764EC0, 0x763AC0, [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57]),
+        ],
+        HpStatic = 0,
+        HpOffsets = [],
+        AtkStatic = 0,
+        AtkOffsets = [],
+        StashInsertRva = 0,
+        StashSlotRva = 0,
+        StashInitRva = 0,
+        StashSaveDataCtor = 0,
+        ItemAddRva = 0x94ADD0,       // zt.xr.lyz(int, ulong, EItemGetSourceType, int, bool), the only one of its shape
+        ItemInfoRva = 0x94C770,      // zt.xr.lzk(int) -> ItemInfoData
+        SlotUidRva = 0x8B17A0,       // tc.kek(ESlotType, int) -> ulong, the only one of its shape
+        StashCacheRva = 0x9A58F0,    // zt.Stash.nhj(int) -> StashCache, the only one of its shape
+        BoxCountRva = 0x9400E0,      // zt.xl.luc(EBoxType, EContentType), 52 calls (most of the four, +1 letter)
+        MonsterDieRva = 0xD76820,    // Monster.ifm(Unit) -> bool
+        MonsterDamageRva = 0xD85780, // pw.igj(float, Unit) - prologue B, as on 1.4.0
+        MaxHpOffset = 0x50,          // qa unchanged
+        SlotMoveRva = 0x8A9CE0,      // tc.kcy(MoveRequest, Action<MoveResult>), the only one of its shape
+        AccStatusGetRva = 0xC71E30,  // AccountStatus.wik(EAccountStatus) -> int
+        AccStatusSetRva = 0xC71EC0,  // AccountStatus.wil(EAccountStatus, int) - wil 3 calls vs wim 1, as whp/whq
+        MatStashDlcRva = 0x978DB0,   // zt.xy.mbw() -> bool, 10 calls
+        HeroDamageRva = 0xF13620,    // qa.igj(float, Unit)
+        StashNamespace = "zt",
+        GameApiVerified = true,
+        ItemScanSupported = false,
+        HeroStatsVerified = true,
+    };
+
+    public static IReadOnlyList<GameBuildProfile> All { get; } = [V143, V142, V140, V132, V131, V130, V128, V127, V126, V124, V1009, V1008];
 
     public static GameBuildProfile? Detect(GameMemory mem)
     {
@@ -727,6 +783,10 @@ internal sealed class GameBuildProfile
 
     public bool MatchActk(GameMemory mem)
     {
+        if (BuildProbe is { } probe &&
+            !mem.ReadBytes(mem.GameAssemblyBase + probe.Rva, probe.Bytes.Length).AsSpan().SequenceEqual(probe.Bytes))
+            return false;
+
         int matched = 0;
         foreach (var (_, rva, _, sig) in ActkTargets)
         {
@@ -804,6 +864,15 @@ internal sealed class GameBuildProfile
             if (fs.Read(buf, 0, buf.Length) != sig.Length) return false;
             for (int i = 0; i < sig.Length; i++)
                 if (buf[i] != sig[i]) return false;
+        }
+        if (BuildProbe is { } probe)
+        {
+            // Same PE section as the detectors, so the same RVA -> file offset delta.
+            long off = probe.Rva - (ActkTargets[0].Rva - ActkTargets[0].DiskOffset);
+            if (off <= 0 || off + probe.Bytes.Length > fs.Length) return false;
+            fs.Seek(off, SeekOrigin.Begin);
+            var buf = new byte[probe.Bytes.Length];
+            if (fs.Read(buf, 0, buf.Length) != buf.Length || !buf.AsSpan().SequenceEqual(probe.Bytes)) return false;
         }
         return true;
     }
