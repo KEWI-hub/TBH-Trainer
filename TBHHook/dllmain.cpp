@@ -6988,7 +6988,10 @@ static bool TypeNameIs(const void* type, const char* simpleName)
     return match;
 }
 
-// The manager is the one class in the game that keeps a field of type AccountStatus.
+// The manager is the class that keeps a field of type AccountStatus and a static instance of
+// itself. The second half matters from 1.4.0 on: a rune calculator (1.4.3: bmz, which comes
+// before the manager bxe) also holds an AccountStatus, has no instance to read, and was picked
+// first - so the bag capacity read -1.
 static bool FindAccountManager()
 {
     if (g_acc.managerClass) return true;
@@ -7022,21 +7025,23 @@ static bool FindAccountManager()
             }
             if (!found) continue;
 
-            g_acc.managerClass = klass;
-            g_acc.statusField  = found;
-
-            // ... and its instance lives in the static field it keeps of its own type.
+            // Its instance lives in the static field it keeps of its own type.
+            void* singleton = nullptr;
             const char* own = il2cpp_class_get_name(klass);
             iter = nullptr;
             while ((field = il2cpp_class_get_fields(klass, &iter)) != nullptr)
             {
                 if (!(il2cpp_field_get_flags(field) & 0x0010)) continue;   // statics only
-                if (own && TypeNameIs(il2cpp_field_get_type(field), own)) { g_acc.singleton = field; break; }
+                if (own && TypeNameIs(il2cpp_field_get_type(field), own)) { singleton = field; break; }
             }
+            if (!singleton) continue;
+            g_acc.managerClass = klass;
+            g_acc.statusField  = found;
+            g_acc.singleton    = singleton;
             return true;
         }
     }
-    strcpy_s(g_accError, "no class in the game holds an AccountStatus field");
+    strcpy_s(g_accError, "no class in the game holds an AccountStatus field and an instance of itself");
     return false;
 }
 
