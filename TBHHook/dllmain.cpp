@@ -4038,7 +4038,7 @@ static volatile LONG g_matPullDone = 0;
 // body, like mbx), decoy mby 0x978470 (0x90 bytes, like mbw).
 // Any other build gets 0, so FindMethodByRva finds nothing instead of whatever method happens
 // to sit at an old address.
-static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140, uintptr_t v142, uintptr_t v143)
+static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140, uintptr_t v142, uintptr_t v143, uintptr_t v144)
 {
     if (!g_shared) return 0;
     switch (g_shared->buildId)
@@ -4048,12 +4048,13 @@ static uintptr_t MatStashRva(uintptr_t v131, uintptr_t v132, uintptr_t v140, uin
     case 10400: return v140;
     case 10402: return v142;
     case 10403: return v143;
+    case 10404: return v144;
     default:    return 0;
     }
 }
 
 // Per-build RVA for the 1.3.2+ features the trainer does not publish: 0 on any other build.
-static uintptr_t RvaByBuild(uintptr_t v132, uintptr_t v140, uintptr_t v142, uintptr_t v143)
+static uintptr_t RvaByBuild(uintptr_t v132, uintptr_t v140, uintptr_t v142, uintptr_t v143, uintptr_t v144)
 {
     if (!g_shared) return 0;
     switch (g_shared->buildId)
@@ -4062,6 +4063,7 @@ static uintptr_t RvaByBuild(uintptr_t v132, uintptr_t v140, uintptr_t v142, uint
     case 10400: return v140;
     case 10402: return v142;
     case 10403: return v143;
+    case 10404: return v144;
     default:    return 0;
     }
 }
@@ -4071,7 +4073,7 @@ static uintptr_t RvaByBuild(uintptr_t v132, uintptr_t v140, uintptr_t v142, uint
 static int32_t MatStashCount()
 {
     static void* s_m = nullptr;
-    if (!s_m) { uintptr_t r = MatStashRva(0x9CECB0, 0xA12840, 0xB37EB0, 0x9788D0, 0x9795A0); if (r) s_m = FindMethodByRva(r, 0, nullptr); }
+    if (!s_m) { uintptr_t r = MatStashRva(0x9CECB0, 0xA12840, 0xB37EB0, 0x9788D0, 0x9795A0, 0x978E10); if (r) s_m = FindMethodByRva(r, 0, nullptr); }
     if (!s_m) return -1;
     void* exc = nullptr;
     void* boxed = il2cpp_runtime_invoke(s_m, nullptr, nullptr, &exc);
@@ -4084,7 +4086,7 @@ static int32_t MatStashCount()
 static bool MatStashAdd(uint64_t uid, int32_t key, int32_t quantity, int32_t* result)
 {
     static void* s_m = nullptr;
-    if (!s_m) { uintptr_t r = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0, 0x978500, 0x9791D0); if (r) s_m = FindMethodByRva(r, 4, nullptr); }
+    if (!s_m) { uintptr_t r = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0, 0x978500, 0x9791D0, 0x978A40); if (r) s_m = FindMethodByRva(r, 4, nullptr); }
     if (!s_m) return false;
     int32_t remaining = -1;
     void* args[4] = { &key, &uid, &quantity, &remaining };
@@ -4100,8 +4102,8 @@ static void RunMatStashAdd(int32_t stashIndex, int32_t which, int32_t srcType)
 {
     char* text = g_heroScan->text;
     const size_t cap = sizeof(g_heroScan->text);
-    const uintptr_t kAdderKbx = MatStashRva(0x9CE420, 0xA11FB0, 0xB37A50, 0x978470, 0x979140);   // decoy - 14 / 11 / 11 / 5 call sites
-    const uintptr_t kAdderKby = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0, 0x978500, 0x9791D0);   // real adder - 7 / 7 / 6 / 2 call sites
+    const uintptr_t kAdderKbx = MatStashRva(0x9CE420, 0xA11FB0, 0xB37A50, 0x978470, 0x979140, 0x9789B0);   // decoy - 14 / 11 / 11 / 5 call sites
+    const uintptr_t kAdderKby = MatStashRva(0x9CE6D0, 0xA12260, 0xB37AE0, 0x978500, 0x9791D0, 0x978A40);   // real adder - 7 / 7 / 6 / 2 call sites
     uintptr_t rva = which == 2 ? kAdderKby : kAdderKbx;
 
     size_t pos = ScanAppend(text, cap, 0,
@@ -4697,9 +4699,13 @@ static bool ResolveCubeApi(CubeApi* a, char* err, size_t errCap)
     else if (build == 10403)
         // 1.4.3: same names; zt.Cube did not move at all, only zu.nlt did.
         m = { 0x8F8DA0, 0x8FE8D0, 0x9083E0, 0x903890, 0x8F8AB0, 0x9AD9B0, "bwmq", "bwni", 1 };
+    else if (build == 10404)
+        // 1.4.4: same names; a new static (cwxm) moved the two fields to 0x1E0 / 0x2D1, which
+        // does not matter here because they are looked up by name.
+        m = { 0x8F82D0, 0x8FDFA0, 0x907AB0, 0x902F60, 0x8F7FE0, 0x9AD370, "bwmq", "bwni", 1 };
     else
     {
-        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2, 1.4.0, 1.4.2 and 1.4.3 (this build id %d)", build);
+        sprintf_s(err, errCap, "the cube path is only mapped for game 1.3.2, 1.4.0, 1.4.2, 1.4.3 and 1.4.4 (this build id %d)", build);
         return false;
     }
     s.triggerTakesBool = m.triggerArgs == 1;
@@ -4901,7 +4907,7 @@ static void RunCubeProbe()
     const size_t cap = sizeof(g_heroScan->text) - 64;
     size_t pos = ScanAppend(text, cap, 0, "=== Cube probe (read only) ===\r\n");
     int32_t build = g_shared ? g_shared->buildId : 0;
-    uintptr_t rva = RvaByBuild(0x96D000, 0xA7A700, 0x9083E0, 0x9083E0);
+    uintptr_t rva = RvaByBuild(0x96D000, 0xA7A700, 0x9083E0, 0x9083E0, 0x907AB0);
     void* cls = nullptr;
     if (rva) FindMethodByRva(rva, 2, &cls);
     if (!cls)
@@ -5524,11 +5530,11 @@ static void SortStashTabs()
     // nhg's, with no direct callers - the same delegate-reached shape as bfv on 1.3.2.
     // 1.4.2: zt.Stash.nhh 0x9A4020 (+2 letters, 0 calls as before) and zt.xl.lsw 0x93BAD0
     // (zt.xl moved every name +1: lub->luc, lsb->lsc, ltg->lth).
-    if (!s_tried && g_shared && RvaByBuild(1, 1, 1, 1))
+    if (!s_tried && g_shared && RvaByBuild(1, 1, 1, 1, 1))
     {
         s_tried = true;
-        s_sortAll = FindMethodByRva(RvaByBuild(0xA792C0, 0xBD0FF0, 0x9A4020, 0x9A4CF0), 0, nullptr);
-        s_sortBag = FindMethodByRva(RvaByBuild(0x9A9B70, 0xAFA200, 0x93BAD0, 0x93BE00), 0, nullptr);
+        s_sortAll = FindMethodByRva(RvaByBuild(0xA792C0, 0xBD0FF0, 0x9A4020, 0x9A4CF0, 0x9A4640), 0, nullptr);
+        s_sortBag = FindMethodByRva(RvaByBuild(0x9A9B70, 0xAFA200, 0x93BAD0, 0x93BE00, 0x93B4F0), 0, nullptr);
     }
     void* exc = nullptr;
     if (s_sortAll)
@@ -6115,14 +6121,14 @@ static bool ResolvePollution()
 {
     if (g_pollState != 0) return g_pollState == 1;
     if (!g_shared || g_shared->buildId == 0) return false;            // build not published yet
-    if (!RvaByBuild(1, 1, 1, 1)) { g_pollState = -1; return false; }
+    if (!RvaByBuild(1, 1, 1, 1, 1)) { g_pollState = -1; return false; }
     // The two classes are found through methods of theirs; the methods are never called.
     // 1.4.0: PlaguelandsController.mfr / Plaguelands.mef; both classes keep the 1.3.x layout
     // (controller +0x20 -> zt.yf with the ObscuredLong at +0x10). 1.4.2: mft / meh, same layout.
     void* ctrlClass = nullptr;
     void* plClass = nullptr;
-    FindMethodByRva(RvaByBuild(0xA01990, 0xB25F00, 0x953580, 0x953E40), 1, &ctrlClass);   // PlaguelandsController
-    FindMethodByRva(RvaByBuild(0xA02D30, 0xB27080, 0x954700, 0x954FC0), 1, &plClass);     // Plaguelands
+    FindMethodByRva(RvaByBuild(0xA01990, 0xB25F00, 0x953580, 0x953E40, 0x9536B0), 1, &ctrlClass);   // PlaguelandsController
+    FindMethodByRva(RvaByBuild(0xA02D30, 0xB27080, 0x954700, 0x954FC0, 0x954830), 1, &plClass);     // Plaguelands
     if (plClass && ctrlClass && il2cpp_class_get_name)
     {
         const char* ctrlName = il2cpp_class_get_name(ctrlClass);
@@ -6294,12 +6300,12 @@ static size_t AppendDropStats(char* text, size_t cap, size_t pos)
     }
     else
         pos = ScanAppend(text, cap, pos, "  contamination: %s\r\n",
-            g_pollState == -1 ? "reader needs game build 1.3.2, 1.4.0, 1.4.2 or 1.4.3"
+            g_pollState == -1 ? "reader needs game build 1.3.2, 1.4.0, 1.4.2, 1.4.3 or 1.4.4"
           : g_pollState == -2 ? "Plaguelands controller not found"
           :                     "not read yet");
     if (g_dropRollTapState != 1)
         pos = ScanAppend(text, cap, pos, "  (stage-boss counter not installed: %s)\r\n",
-            g_dropRollTapState == -1 ? "it needs game build 1.3.2, 1.4.0, 1.4.2 or 1.4.3"
+            g_dropRollTapState == -1 ? "it needs game build 1.3.2, 1.4.0, 1.4.2, 1.4.3 or 1.4.4"
           : g_dropRollTapState == -2 ? "the roll function's prologue did not match"
           :                            "waiting for the trainer to publish the game build");
     if (!g_oneHitKill)
@@ -6638,11 +6644,11 @@ static bool InstallDropRollTap()
     if (!g_shared || g_shared->buildId == 0) return false;
     // RVA measured on 1.3.2; on 1.4.0 the same method is StageManager.kvx 0xA3C300
     // 1.4.2: StageManager.kvy 0x8CA3C0, same prologue
-    if (!RvaByBuild(1, 1, 1, 1)) { g_dropRollTapState = -1; return false; }
+    if (!RvaByBuild(1, 1, 1, 1, 1)) { g_dropRollTapState = -1; return false; }
     // mov [rsp+8],rbx; mov [rsp+10h],rbp - two whole instructions, nothing RIP-relative
     static const uint8_t kProl[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
     uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) +
-                      RvaByBuild(0x932FF0, 0xA3C300, 0x8CA3C0, 0x8CA3C0);
+                      RvaByBuild(0x932FF0, 0xA3C300, 0x8CA3C0, 0x8CA3C0, 0x8C93C0);
     bool on = InstallDetourAt(target, kProl, sizeof(kProl),
                               reinterpret_cast<void*>(&HookedDropRoll),
                               reinterpret_cast<void**>(&g_origDropRoll));
@@ -6711,11 +6717,11 @@ static bool InstallHeroDeathTap()
     if (!g_shared || g_shared->buildId == 0) return false;
     // 1.4.0: Hero.ifm 0x11FE980, the only override bool (Unit) on Hero, same prologue
     // 1.4.2: Hero.ifm 0xD70F20, same prologue
-    if (!RvaByBuild(1, 1, 1, 1)) { g_heroDeathTapState = -1; return false; }
+    if (!RvaByBuild(1, 1, 1, 1, 1)) { g_heroDeathTapState = -1; return false; }
     // mov [rsp+20h],rbx; push rsi; sub rsp,30h - whole instructions, nothing RIP-relative
     static const uint8_t kProl[10] = { 0x48, 0x89, 0x5C, 0x24, 0x20, 0x56, 0x48, 0x83, 0xEC, 0x30 };
     uint8_t* target = reinterpret_cast<uint8_t*>(g_gameAssembly) +
-                      RvaByBuild(0xE19EF0, 0x11FE980, 0xD70F20, 0xD725D0);
+                      RvaByBuild(0xE19EF0, 0x11FE980, 0xD70F20, 0xD725D0, 0xD6BD90);
     bool on = InstallDetourAt(target, kProl, sizeof(kProl),
                               reinterpret_cast<void*>(&HookedHeroDie),
                               reinterpret_cast<void**>(&g_origHeroDie));
@@ -6727,7 +6733,7 @@ static size_t AppendHeroDeaths(char* text, size_t cap, size_t pos)
 {
     if (g_heroDeathTapState != 1)
         return ScanAppend(text, cap, pos, "hero deaths: watcher not installed (%s)\r\n",
-            g_heroDeathTapState == -1 ? "needs game build 1.3.2, 1.4.0, 1.4.2 or 1.4.3"
+            g_heroDeathTapState == -1 ? "needs game build 1.3.2, 1.4.0, 1.4.2, 1.4.3 or 1.4.4"
           : g_heroDeathTapState == -2 ? "prologue did not match" : "waiting for the build");
     LONG total = g_heroDeaths;
     pos = ScanAppend(text, cap, pos, "hero deaths: %ld\r\n", total);
